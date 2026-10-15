@@ -171,6 +171,7 @@ class NotebookTests(unittest.TestCase):
                                  for name in ("numpy", "unrelated", "bridge", "google-colab", "ipykernel", "ipython")]
                 with patch.object(importlib.metadata, "version", return_value="1.26.4"), \
                         patch.object(importlib.metadata, "distributions", return_value=distributions), \
+                        patch.object(importlib.metadata, "distribution", side_effect=lambda name: next(d for d in distributions if d.metadata["Name"] == name)), \
                         patch.object(subprocess, "check_output", return_value="fixed-sha"), \
                         patch.object(subprocess, "run") as native_probe, \
                         patch("builtins.print"):
@@ -182,6 +183,25 @@ class NotebookTests(unittest.TestCase):
                 key = "blocking_conflicts" if owner == "numpy" else "outside_declared_graph"
                 self.assertEqual(len(audit[key]), 1)
                 self.assertIn(owner, audit[key][0])
+
+    def test_duplicate_metadata_uses_python_selection_not_last_or_highest(self):
+        # Real metadata discovery; neither synthetic distribution is installed/imported.
+        for versions in (("49.0.0", "3.4.8"), ("3.4.8", "49.0.0")):
+            with self.subTest(versions=versions), tempfile.TemporaryDirectory() as directory:
+                search_paths = []
+                for index, version in enumerate(versions):
+                    site = Path(directory) / str(index)
+                    info = site / f"cryptography-{version}.dist-info"
+                    info.mkdir(parents=True)
+                    (info / "METADATA").write_text(
+                        f"Metadata-Version: 2.1\nName: cryptography\nVersion: {version}\n", encoding="utf-8")
+                    search_paths.append(str(site))
+                ns = {"metadata": importlib.metadata, "canonicalize_name": canonicalize_name}
+                exec(extract_functions(containing("def selected_distributions"), {"selected_distributions"}), ns)
+                with patch.object(sys, "path", search_paths):
+                    selected = ns["selected_distributions"]()
+                    self.assertEqual(selected["cryptography"].version, versions[0])
+                    self.assertEqual(selected["cryptography"].version, importlib.metadata.version("cryptography"))
 
     def test_failed_stage_records_traceback_and_boundary_memory(self):
         with tempfile.TemporaryDirectory() as directory:

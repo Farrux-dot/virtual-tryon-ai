@@ -21,6 +21,8 @@ Linux exit -9 means SIGKILL, **not necessarily OOM**; -11 suggests segmentation 
 
 ## Which warnings affect CatVTON?
 
+Follow-up evidence: the runtime lists cryptography 49.0.0 in `/usr/local/lib/python3.12/dist-packages` and the older 3.4.8 system distribution in `/usr/lib/python3/dist-packages`. `metadata.version("cryptography")` selects 49.0.0. The earlier audit overwrote the selected distribution with the later-enumerated system copy, producing a false google-auth blocker. It now uses `metadata.distribution(name)` for each package, consistent with Python's metadata selection, not the last or highest version. No system package is removed or upgraded. This checks selected metadata, not an already-loaded module's provenance. The user separately installed Jedi 0.19.2 to resolve the genuine missing-IPython-dependency finding.
+
 Read a conflict as **package A requires B, but C is installed**. Package A owns the requirement. A version can be valid for CatVTON and invalid for a different application.
 
 | Package | Relevance and decision |
@@ -104,7 +106,7 @@ CatVTON code/checkpoints/demo are **CC BY-NC-SA 4.0**, not permission for a comm
 
 Local tests cover JSON/structural checks, Python compilation, the embedded child probe, mocked dependency traversal and restart/install guard behavior. Full nbformat schema validation, actual Colab resolution/native execution, crash root causes and model inference remain unverified.
 
-Validation result: **11 offline tests passed** with Python 3.12 using `python -B -m unittest discover -s tests -v`. All 10 code cells and the embedded probe compile. Tests also cover core/outside-graph conflict classification, failure logging, double-load prevention and the default-disabled inference gate. No pip installation, network request or GPU operation is performed by these tests. `git diff --check` found no tracked-file whitespace issues; the notebook, guide and tests are currently untracked repository files, so that Git check alone does not validate their contents.
+Validation: run `python -B -m unittest discover -s tests -v` with Python 3.12. Tests compile all 10 code cells and the embedded probe, and cover core/outside-graph conflict classification, failure logging, double-load prevention, the default-disabled inference gate and duplicate distribution selection. They perform no pip installation, network request or GPU operation. The duplicate regression checks both path orders, ensuring that Python's selected distribution wins even when it is older; it does not simply pick the highest version.
 
 ## Primary sources
 
@@ -115,5 +117,7 @@ Validation result: **11 offline tests passed** with Python 3.12 using `python -B
 - [CatVTON license](https://github.com/Zheng-Chong/CatVTON/blob/edited/LICENSE), [CatVTON model card](https://huggingface.co/zhengchong/CatVTON), [base model card](https://huggingface.co/booksforcharlie/stable-diffusion-inpainting).
 
 ## Change log
+
+2026-10-15 follow-up: corrected duplicate-distribution selection in step 3 after the user's cryptography evidence; added a path-order regression test. Core pins, install marker and restart rules are unchanged; no reinstallation is needed for this audit correction.
 
 2026-10-15: removed intentional SIGKILL; added versioned setup/restart gates, pip checks/reports, dependency-owner audit, child native probe, stage and memory logs, diagnostic export, double-load prevention, image-role confirmation, and default inference disablement. Removed unused Matplotlib pin; retained the working core pins. AGENTS.md, MODEL_EVALUATION_PLAN.md and earlier execution observations were not changed.
