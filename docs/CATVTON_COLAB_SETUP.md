@@ -84,6 +84,14 @@ No Colab environment was remotely changed by this repository revision.
 
 ## Memory, recovery and durable evidence
 
+### No-click mask for the supplied first-test photograph
+
+`notebooks/preset_person_mask_cell.py` is a complete replacement code cell for step 7, specific to the supplied 2994x4491 person photo. Copy the entire file into one Colab code cell after step 6 (or after the existing step 7) and run it. It creates `mask_image` directly; do not rerun the interactive step 7 afterward, as that would replace this mask. No installation, model loading, inference or restart is required.
+
+The trace is hand-authored vector geometry, not an automatic segmenter or generated try-on. It follows the visible shirt boundary, including sleeve cuffs and hand occlusions. It uses the pinned upstream integer center crop and a binary 768x1024 mask without wide blur onto exposed skin. The code checks source dimensions and decoded-pixel SHA256 plus alignment with `person_image` before changing anything. If the image was recompressed, re-edited or decoded differently, the strict check can stop; do not remove it blindly. This trace is not reusable for other people/photos.
+
+The previous mask is retained in `previous_mask_image`. The new PNG and polygon provenance JSON are saved beside the temporary inputs; provenance is also added to diagnostics when available. The blue overlay is a mask visualization, not a clothing result. The existing inference code's `manual_polygon` method remains accurate; the additional JSON identifies this specific assistant-authored trace. Local previews/mask artifacts stay outside the repository; no input photographs are added to Git. Inference quality remains untested.
+
 Diagnostics live at `/content/catvton_diagnostics/<diagnostic-session-id>/`: UTC stage events, kernel identity, memory samples, pip logs/reports/freeze, dependency audit, native probe output and caught tracebacks. Loading also saves `load-metrics.json`. Each new Python kernel gets a diagnostic ID; the export includes all surviving diagnostic sessions, but no input images or weights.
 
 RAM is the computer's working memory; VRAM is the GPU's separate memory. A multi-GB CPU checkpoint and conversion copies can pressure RAM even with free VRAM. Conversely GPU activations can exhaust VRAM during generation despite low loading memory. PyTorch allocated and reserved values differ from whole-device usage. Keep all measurements.
@@ -117,6 +125,8 @@ Validation: run `python -B -m unittest discover -s tests -v` with Python 3.12. T
 - [CatVTON license](https://github.com/Zheng-Chong/CatVTON/blob/edited/LICENSE), [CatVTON model card](https://huggingface.co/zhengchong/CatVTON), [base model card](https://huggingface.co/booksforcharlie/stable-diffusion-inpainting).
 
 ## Change log
+
+2026-10-15 mask follow-up: added a no-click, photo-specific vector-mask cell and four offline tests covering crop alignment, binary output, protected skin landmarks and rejection of a different photo. No model configuration or inference gate changed.
 
 2026-10-15 follow-up: corrected duplicate-distribution selection in step 3 after the user's cryptography evidence; added a path-order regression test. Core pins, install marker and restart rules are unchanged; no reinstallation is needed for this audit correction.
 
