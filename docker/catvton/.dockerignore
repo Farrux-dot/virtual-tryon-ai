@@ -1,0 +1,6 @@
+**
+!Dockerfile
+!requirements.lock
+!manifest.json
+!verify_lock.py
+!run_example.py

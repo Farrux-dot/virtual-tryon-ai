@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "verified_metadata_date": "2026-10-16",
+  "sources": {
+    "catvton": {
+      "url": "https://github.com/Zheng-Chong/CatVTON.git",
+      "revision": "999bdbe81e6008a3f5749af7c1e0b0fa3d21b48e"
+    },
+    "detectron2": {
+      "url": "https://github.com/facebookresearch/detectron2.git",
+      "revision": "2a420edb307c9bdf640f036d3b196bed474b8593"
+    }
+  },
+  "models": {
+    "catvton": {
+      "repo": "zhengchong/CatVTON",
+      "revision": "2969fcf85fe62f2036605716f0b56f0b81d01d79",
+      "access_at_verification": "public, ungated",
+      "files": {
+        "mix-48k-1024/attention/model.safetensors": {
+          "size": 198303368,
+          "algorithm": "sha256",
+          "digest": "a1fc093f1b6744623079e6f4e7313411f524e388c4b7467df1e0e7f577cba23a"
+        },
+        "DensePose/Base-DensePose-RCNN-FPN.yaml": {
+          "size": 1518,
+          "algorithm": "git-sha1",
+          "digest": "c1134e1786254aff2161d2acc8dd7e9035ee5989"
+        },
+        "DensePose/densepose_rcnn_R_50_FPN_s1x.yaml": {
+          "size": 182,
+          "algorithm": "git-sha1",
+          "digest": "1776bb349350ff04eeda7e7b0bcde1be666d0095"
+        },
+        "DensePose/model_final_162be9.pkl": {
+          "size": 255757821,
+          "algorithm": "sha256",
+          "digest": "b8a7382001b16e453bad95ca9dbc68ae8f2b839b304cf90eaf5c27fbdb4dae91"
+        },
+        "SCHP/exp-schp-201908261155-lip.pth": {
+          "size": 267449349,
+          "algorithm": "sha256",
+          "digest": "24fa3254ceeb74c8435458994a64b522fb439a3635b7b86ff470457e0413da00"
+        },
+        "SCHP/exp-schp-201908301523-atr.pth": {
+          "size": 267445237,
+          "algorithm": "sha256",
+          "digest": "e9d7c91ce3b4e7133df56b599fc817b533e3439c5e8d282a59126d2fda339a2a"
+        }
+      }
+    },
+    "base": {
+      "repo": "runwayml/stable-diffusion-inpainting",
+      "revision": "8a4288a76071f7280aedbdb3253bdb9e9d5d84bb",
+      "access_at_verification": "public, ungated",
+      "files": {
+        "unet/config.json": {
+          "size": 748,
+          "algorithm": "git-sha1",
+          "digest": "432f2ef043de459ffb66e7e49d22131fc596a5d5"
+        },
+        "unet/diffusion_pytorch_model.bin": {
+          "size": 3438412325,
+          "algorithm": "sha256",
+          "digest": "af4e22eecaca7a1c5dd849f51924effdccc1f765141e898c323b775cc80a43b3"
+        },
+        "scheduler/scheduler_config.json": {
+          "size": 313,
+          "algorithm": "git-sha1",
+          "digest": "3a6a9a51b8ea8eb2b0c55e2811e608f2eca3ffd2"
+        },
+        "feature_extractor/preprocessor_config.json": {
+          "size": 342,
+          "algorithm": "git-sha1",
+          "digest": "5294955ff7801083f720b34b55d0f1f51313c5c5"
+        },
+        "safety_checker/config.json": {
+          "size": 4777,
+          "algorithm": "git-sha1",
+          "digest": "9cfcfb854009626cec64993a947316d42eb255ea"
+        },
+        "safety_checker/pytorch_model.bin": {
+          "size": 1216061799,
+          "algorithm": "sha256",
+          "digest": "193490b58ef62739077262e833bf091c66c29488058681ac25cf7df3d8190974"
+        }
+      }
+    },
+    "vae": {
+      "repo": "stabilityai/sd-vae-ft-mse",
+      "revision": "31f26fdeee1355a5c34592e401dd41e45d25a493",
+      "access_at_verification": "public, ungated",
+      "files": {
+        "config.json": {
+          "size": 547,
+          "algorithm": "git-sha1",
+          "digest": "0db26717579be63eb0ddbf15b43faa43700dfe5a"
+        },
+        "diffusion_pytorch_model.safetensors": {
+          "size": 334643276,
+          "algorithm": "sha256",
+          "digest": "a1d993488569e928462932c8c38a0760b874d166399b14414135bd9c42df5815"
+        }
+      }
+    }
+  },
+  "example": {
+    "person": "resource/demo/example/person/men/model_5.png",
+    "person_git_sha1": "b04ebef8b9e2433d305349aad37a18a7b939ddca",
+    "garment": "resource/demo/example/condition/upper/21514384_52353349_1000.jpg",
+    "garment_git_sha1": "b416455256178ce7c72e85e05c277248322cd5b3",
+    "category": "upper"
+  },
+  "generation": {
+    "width": 768,
+    "height": 1024,
+    "steps": 50,
+    "guidance_scale": 2.5,
+    "seed": 42,
+    "eta": 1,
+    "precision": "bf16",
+    "tf32": true,
+    "batch_size": 1,
+    "attention_version": "mix",
+    "compile": false,
+    "safety_checker": true,
+    "mask_blur_factor": 9
+  }
+}
