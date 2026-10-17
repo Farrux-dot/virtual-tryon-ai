@@ -118,7 +118,147 @@ python /opt/catvton-runner/run_example.py --execute --recover PRIOR_RUN_ID
 
 Recovery validates configuration, preserves the prior directory, rechecks the environment and starts a new identified image attempt. Completed, hash-verified outputs are not regenerated. An automatic retry loop is deliberately absent. Keep this storage outside Git; the Docker build context allowlist excludes every photograph, result, credential and notebook from the local project.
 
+## GitHub Actions build attempt (prepared, not executed)
+
+Use `.github/workflows/catvton-docker.yml` only after approval. It is manual-only,
+uses standard `ubuntu-22.04`, and leaves this Dockerfile, lock, upstream source,
+masking, and model runner unchanged. There is no paid-runner, GPU, or retry fallback.
+
+### Feasibility and cost gate
+
+As checked on 2026-10-17, GitHub documents these standard x64 Ubuntu allocations:
+
+| Repository | vCPU | RAM | SSD allowance |
+|---|---:|---:|---:|
+| Public | 4 | 16 GB | 14 GB |
+| Private | 2 | 8 GB | 14 GB |
+
+Sources: [runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
+[six-hour job limit](https://docs.github.com/en/actions/reference/limits),
+[Actions allowance and billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
+Public standard-runner compute is free; private runs consume the owner's allowance
+(GitHub Free lists 2,000 minutes/month). The owner's remaining allowance, artifact
+storage and spending limits have NOT been verified. Failed/preflight runs also use
+minutes. Review Billing and usage and enable a stop-usage budget before dispatch;
+the workflow checkbox records your confirmation, not an automated billing audit.
+Do not make the repository public to obtain more resources.
+
+The heavy CUDA devel base, 127 pinned packages (including additional NVIDIA wheels),
+Detectron2/DensePose compilation, SCHP extension compilation and retained Docker
+layers make the documented 14 GB disk allowance unsuitable as a build guarantee.
+The admission policy is at least **2 CPUs, 12 GiB available RAM, and 60 GiB free on
+every relevant Docker/containerd/temp filesystem**. These are conservative safety
+thresholds, NOT measured peak requirements or proof that 60 GiB will suffice.
+The earlier 150-200 GB CPU-builder recommendation was provisioning headroom.
+The normal documented allocations are expected to stop at preflight (disk, and
+also RAM for private runners). Actual measured values and each blocker are saved.
+No SDK deletion, storage remounting, swap workaround or cache pruning is attempted.
+Do not weaken the gate simply to force a run through. A blocked preflight is NOT
+a compiler failure; no real compilation compatibility claim can then be made.
+
+### Minimum user actions after approval
+
+1. Commit/push the reviewed workflow, `ci.py`, this README, and its tests to the
+   repository's default branch. Pushing does not trigger this workflow. Do not
+   include photographs, datasets, weights or results in the commit.
+2. In GitHub open **Actions -> CatVTON Docker build and validate -> Run workflow**.
+   Select the default branch, leave mode at **preflight**, and check the allowance
+   confirmation only after checking billing. No personal access token is required.
+3. Download `catvton-build-<run-id>-<attempt>` from the run's Artifacts section.
+   If preflight is blocked, stop and retain `preflight.json`/`preflight.log`; do not
+   repeatedly rerun or automatically switch to paid infrastructure.
+4. Only after a passing preflight AND approval to build/publish, dispatch once with
+   mode **build-and-publish**. The resource gate runs again on the new runner.
+   Jobs on a non-default branch or without allowance confirmation are skipped.
+
+The workflow physically stages only `Dockerfile`, `requirements.lock`,
+`manifest.json`, `verify_lock.py`, `run_example.py`, and `.dockerignore`. It rejects
+symlinks, missing/oversized inputs and changes to the exact deny-by-default
+allowlist. Neither the repository root nor private photo/result folders become
+the Docker context. Upstream public example assets still come from the pinned
+official source checkout inside the image.
+
+### Validation, publication and privacy
+
+The same image must build, pass `verify_lock.py` (including `pip check` and Git
+revision checks), and pass native/CatVTON imports in a network-disabled container
+before any push. These CPU tests do not prove CUDA execution or inference quality.
+`run_example.py --check` requires a GPU and is NOT run on the Actions CPU runner.
+
+Only `contents: read` and job-scoped `packages: write` are requested. Checkout
+credentials are not persisted. The built-in `GITHUB_TOKEN` is supplied only to
+privacy/publish steps, never to the Docker build. There are no PAT/RunPod secrets.
+The destination is `ghcr.io/<owner>/<repository>-catvton`, with a unique
+`sha-<commit>-run-<id>-<attempt>` tag; existing tags/results are not overwritten.
+
+Existing public/internal packages are rejected before building and again before
+pushing. New packages default to private; post-push metadata must confirm private
+visibility. API failures stop the workflow. A pre-push 404 can also mean an
+inaccessible package, in which case publication may fail; it is not proof of
+nonexistence. Do not change package visibility concurrently with a run. No API
+permission escalation or automatic visibility change is attempted. A failure
+after push can leave a published image; inspect it before another attempt.
+See [GHCR authentication and visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+
+After push, the workflow reads the registry digest and verifies that reference
+with `docker buildx imagetools inspect`. Only then is `deployment-image.txt`
+written and displayed in the run summary. The private package is durable beyond
+runner deletion; do not treat an Actions artifact as the image. Container-registry
+storage/bandwidth is currently free under [GHCR billing policy](https://docs.github.com/en/billing/concepts/product-billing/github-packages),
+but small diagnostic artifacts consume Actions storage and expire after one day.
+Download them promptly. No large image archive or remote build cache is uploaded.
+
+### Progress, failures and recovery
+
+Build output is live and retained in `build.log`; resource snapshots print every
+60 seconds and are retained in `resources.jsonl`. Build elapsed time and process
+resource measurements come from `/usr/bin/time` (not GPU memory measurements).
+Installed-package lists, source/context hashes, image identity, validation output,
+push logs, final disk/RAM diagnostics and exact Python tracebacks are retained.
+Artifact upload is attempted on failure/cancellation, but a hard runner loss or
+six-hour platform termination can prevent final export; GitHub's streamed logs
+are the remaining evidence. There is no 90-minute healthy-build cutoff.
+
+A quiet log alone is not a stall: check resource samples and compiler output.
+If it remains inactive, inspect the logs before manually cancelling the run.
+OOM, disk-full, nonzero compiler exit or permission errors stop the attempt.
+Do not patch dependency pins without investigating the exact error. Closing the
+browser does not cancel Actions; use **Cancel workflow** if abandoning a run.
+The hosted runner is released when the job ends. No RunPod compute is involved.
+An SSH/browser disconnect does not require a rerun. Runners/caches are ephemeral;
+an approved rerun starts fresh, not from an interrupted compilation layer. Preserve
+the failed run's artifact before retrying; do not start an automatic retry loop.
+
+### RunPod handoff is separate
+
+Only after a verified digest exists and deployment is approved, configure RunPod
+to pull that exact digest, attach the existing persistent volume at `/workspace`,
+and run `python /opt/catvton-runner/run_example.py --check` on one RTX 4090 before
+any model execution. Do not start RunPod while debugging a CPU build. A private
+GHCR pull from RunPod requires registry authentication: the Actions job token is
+temporary and cannot serve as a permanent RunPod credential. A GitHub classic PAT
+with only `read:packages` (and SSO authorization if applicable) is the documented
+external-pull method; create/configure it privately only at that later stage, not
+in Git or this workflow. No such token is requested now.
+
 ## Validation report / change log
+
+2026-10-17: added the manual GitHub Actions workflow, stdlib-only CI safeguards and
+11 offline safety tests; expanded this README. The existing Dockerfile, model
+implementation, dependency pins, notebooks, photographs and prior results are
+unchanged. Action revisions were verified using read-only GitHub tag queries.
+The 11 new safety tests and 13 existing Docker-wrapper tests pass locally.
+Actionlint 1.7.12 passes after correcting an invalid job-level runner-context
+reference; its downloaded release archive was SHA256-verified. All six
+multi-line Bash workflow blocks pass Git Bash syntax checking (not execution).
+The complete offline suite ran 98 tests: 91 passed and 7 existing Kaggle notebook
+tests errored with `ModuleNotFoundError: No module named 'cv2'` in this local
+validation interpreter. No unrelated dependency installation or test edits were
+made. `git diff --check` passes. Read-only Git remote access succeeded, but an
+anonymous repository API lookup returned 404 and no authenticated Actions CLI/API
+session or account allowance was established. No push or dispatch was attempted.
+This is preparation, not a successful Actions build, GHCR push, or GPU verification.
+No image digest is available until the approved workflow succeeds.
 
 2026-10-16: added only this Docker preparation folder and `tests/test_runpod_catvton.py`. AGENTS.md, evaluation plan, notebooks and previous experiments are unchanged.
 

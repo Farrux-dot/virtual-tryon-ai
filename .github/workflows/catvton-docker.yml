@@ -1,0 +1,137 @@
+name: CatVTON Docker build and validate
+
+# No push/PR/scheduled builds. A manual dispatch is required for every attempt.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Preflight only, or explicitly approve build and private GHCR publication'
+        type: choice
+        options: [preflight, build-and-publish]
+        default: preflight
+        required: true
+      free_allowance_confirmed:
+        description: 'I checked remaining Actions allowance and configured spending limits'
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catvton-docker-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Run reviewed code on the default branch only. No paid/self-hosted fallback.
+    if: inputs.free_allowance_confirmed && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360 # GitHub-hosted job ceiling; NOT a 90-minute build cutoff.
+    permissions:
+      contents: read
+      packages: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOCKER_BUILDKIT: '1'
+      BUILD_MODE: ${{ inputs.mode }}
+    steps:
+      - name: Initialize diagnostic and credential paths outside checkout
+        run: |
+          printf 'REPORT_DIR=%s/catvton-ci-report\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'CONTEXT_DIR=%s/catvton-build-context\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'DOCKER_CONFIG=%s/catvton-docker-auth\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/catvton-ci-report"
+
+      - name: Checkout only build support files
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          lfs: false
+          submodules: false
+          sparse-checkout: docker/catvton
+          sparse-checkout-cone-mode: false
+
+      - name: Measure resources and stage allowlisted context before any pull
+        run: |
+          mkdir -p "$REPORT_DIR"
+          python3 docker/catvton/ci.py preflight 2>&1 | tee "$REPORT_DIR/preflight.log"
+
+      - name: Check private package destination
+        if: inputs.mode == 'build-and-publish'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 docker/catvton/ci.py privacy 2>&1 | tee "$REPORT_DIR/privacy-before.log"
+
+      - name: Build unchanged Dockerfile with live resource logs
+        if: inputs.mode == 'build-and-publish'
+        run: |
+          python3 docker/catvton/ci.py monitor &
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
+          /usr/bin/time -v -o "$REPORT_DIR/build-time.txt" \
+            docker build --platform linux/amd64 --progress=plain \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --iidfile "$REPORT_DIR/image-id.txt" -t "$CATVTON_IMAGE" \
+            "$CONTEXT_DIR" 2>&1 | tee "$REPORT_DIR/build.log"
+
+      - name: Validate the actual built image without network or GPU
+        if: inputs.mode == 'build-and-publish'
+        run: |
+          docker run --rm --network none "$CATVTON_IMAGE" \
+            python /opt/catvton-runner/verify_lock.py 2>&1 | tee "$REPORT_DIR/verify.log"
+          docker run --rm --network none "$CATVTON_IMAGE" python -c \
+            'import detectron2._C; import densepose; from model.cloth_masker import AutoMasker; from model.pipeline import CatVTONPipeline; print("Native and CatVTON imports passed; no GPU inference executed.")' \
+            2>&1 | tee "$REPORT_DIR/imports.log"
+          docker run --rm --network none "$CATVTON_IMAGE" \
+            cat /opt/catvton-runner/build-freeze.txt > "$REPORT_DIR/build-freeze.txt"
+          docker run --rm --network none "$CATVTON_IMAGE" \
+            cat /opt/catvton-runner/build-os-packages.txt > "$REPORT_DIR/build-os-packages.txt"
+          docker image inspect "$CATVTON_IMAGE" > "$REPORT_DIR/image-inspect.json"
+          printf '[checkpointed] Image built and CPU validation passed\n'
+
+      - name: Publish only validated image to private GHCR destination
+        if: inputs.mode == 'build-and-publish'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Recheck immediately before pushing; never change package visibility.
+          python3 docker/catvton/ci.py privacy
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$CATVTON_IMAGE" 2>&1 | tee "$REPORT_DIR/push.log"
+          python3 docker/catvton/ci.py privacy --must-exist
+          python3 docker/catvton/ci.py digest
+          digest_ref="$(cat "$REPORT_DIR/published-image.txt")"
+          docker buildx imagetools inspect "$digest_ref" | tee "$REPORT_DIR/registry-manifest.txt"
+          cp "$REPORT_DIR/published-image.txt" "$REPORT_DIR/deployment-image.txt"
+
+      - name: Capture final resource diagnostics and status
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p "$REPORT_DIR"
+          df -h > "$REPORT_DIR/disk-final.txt"
+          free -h > "$REPORT_DIR/memory-final.txt"
+          docker system df > "$REPORT_DIR/docker-disk-final.txt" 2>&1 || true
+          sudo dmesg --ctime | tail -100 > "$REPORT_DIR/kernel-tail.txt" || true
+          printf '[%s] Run %s attempt %s; mode=%s\n' "$JOB_STATUS" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$BUILD_MODE" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ -f "$REPORT_DIR/deployment-image.txt" ]]; then
+            cat "$REPORT_DIR/deployment-image.txt" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No verified published digest. Do not deploy; inspect diagnostic artifact.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          docker logout ghcr.io >/dev/null 2>&1 || true
+
+      - name: Preserve small diagnostics only, including on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: catvton-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/catvton-ci-report/
+          retention-days: 1
+          if-no-files-found: warn
