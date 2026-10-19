@@ -1,0 +1,13 @@
+# Exact top-level runtime pins selected for the prepared Ubuntu 22.04 / Python 3.11
+# environment. bootstrap.sh installs the CUDA 12.4 PyTorch wheels separately.
+einops==0.8.0
+fashn-human-parser==0.1.1
+huggingface-hub==0.26.2
+matplotlib==3.9.2
+numpy==1.26.4
+onnxruntime-gpu==1.20.1
+opencv-python==4.10.0.84
+Pillow==11.0.0
+safetensors==0.4.5
+tqdm==4.66.6
+transformers==4.46.3

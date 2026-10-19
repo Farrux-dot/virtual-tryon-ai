@@ -1,0 +1,10 @@
+# Runtime-only data. Keep these out of Git even if this folder is copied under the repository.
+.env
+__pycache__/
+cache/
+private-inputs/
+runs/
+source/
+venv/
+weights/
+
