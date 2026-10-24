@@ -10,6 +10,7 @@ import modal
 
 from fashn_modal.config import (
     BACKEND_APP_NAME,
+    DEPLOYMENT_CHANNEL,
     GPU_PACKAGES,
     GPU_TYPE,
     HF_CACHE_DIR,
@@ -19,6 +20,7 @@ from fashn_modal.config import (
     REQUIRED_WEIGHT_FILES,
     SOURCE_REVISION,
     TESTS_DIR,
+    TEST_STORAGE_NAMESPACE,
     TORCH_VERSION,
     TORCHVISION_VERSION,
     VOLUME_MOUNT,
@@ -101,6 +103,7 @@ def generate_tryon(
         utc_now,
         redact_secrets,
         validate_generation_config,
+        validate_backend_response,
         validate_image_payload,
         validate_test_id,
     )
@@ -143,6 +146,8 @@ def generate_tryon(
         **config.to_dict(),
         "source_revision": SOURCE_REVISION,
         "gpu_requested": GPU_TYPE,
+        "deployment_channel": DEPLOYMENT_CHANNEL,
+        "storage_namespace": TEST_STORAGE_NAMESPACE,
         "person_size": list(person_image.size),
         "garment_size": list(garment_image.size),
     }
@@ -256,13 +261,15 @@ def generate_tryon(
         volume.commit()
         emit("completed", "Review the result and comparison before judging quality")
 
-        return {
-            "test_id": run_id,
-            "result_png": output_payload,
-            "comparison_png": comparison_payload,
-            "bundle_zip": bundle_payload,
-            "metadata": metadata,
-        }
+        return validate_backend_response(
+            {
+                "test_id": run_id,
+                "result_png": output_payload,
+                "comparison_png": comparison_payload,
+                "bundle_zip": bundle_payload,
+                "metadata": metadata,
+            }
+        )
     except Exception as error:
         summary = safe_error_summary(error)
         final_status = "blocked" if isinstance(error, ModelAssetError) else "failed"

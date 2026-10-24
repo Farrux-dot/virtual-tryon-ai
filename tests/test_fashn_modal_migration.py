@@ -2,10 +2,14 @@
 
 import ast
 from io import BytesIO
+import importlib
 import json
 from pathlib import Path
+import sys
 import tempfile
+import types
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from fashn_modal import artifacts, config, core
@@ -30,8 +34,71 @@ class FashnModalMigrationTests(unittest.TestCase):
         self.assertIn("onnxruntime-gpu==1.31.0", config.GPU_PACKAGES)
         self.assertEqual(config.ONNXRUNTIME_RUNTIME_VERSION, "1.26.0")
         self.assertIn("gradio==5.50.0", config.STUDIO_PACKAGES)
+        for requirement in (
+            "safetensors==0.4.5",
+            "huggingface_hub==0.26.2",
+            "pillow==11.0.0",
+            "numpy==1.26.4",
+            "matplotlib==3.9.2",
+            "tqdm==4.66.6",
+        ):
+            self.assertIn(requirement, config.GPU_PACKAGES)
+        self.assertIn("pillow==11.0.0", config.STUDIO_PACKAGES)
         requirements = (PACKAGE / "requirements-deploy.txt").read_text(encoding="utf-8")
         self.assertEqual(requirements.strip(), "modal==1.6.2")
+
+    def test_reused_dependency_pins_match_prepared_fashn_lock(self):
+        def versions(requirements):
+            parsed = {}
+            for requirement in requirements:
+                if "==" not in requirement or requirement.lstrip().startswith("#"):
+                    continue
+                name, version = requirement.strip().split("==", 1)
+                parsed[name.lower().replace("-", "_")] = version
+            return parsed
+
+        modal_pins = versions(config.GPU_PACKAGES)
+        runpod_pins = versions(
+            (ROOT / "runpod/fashn_vton/requirements.runtime.txt")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        )
+        for name in (
+            "safetensors",
+            "huggingface_hub",
+            "pillow",
+            "numpy",
+            "matplotlib",
+            "tqdm",
+        ):
+            self.assertEqual(modal_pins[name], runpod_pins[name])
+
+    def test_canary_names_and_storage_are_isolated_from_v2(self):
+        self.assertEqual(config.BACKEND_APP_NAME, "fashn-vton-backend-v3-canary")
+        self.assertEqual(config.STUDIO_APP_NAME, "fashn-testing-studio-v3-canary")
+        self.assertNotEqual(config.BACKEND_APP_NAME, "fashn-vton-backend")
+        self.assertNotEqual(config.STUDIO_APP_NAME, "fashn-testing-studio")
+        self.assertEqual(config.VOLUME_NAME, "fashn-vton-storage")
+        self.assertEqual(config.STUDIO_SECRET_NAME, "fashn-testing-auth")
+        self.assertEqual(str(config.TESTS_DIR), "/mnt/fashn/studio_tests_v3_canary")
+        self.assertNotEqual(str(config.TESTS_DIR), "/mnt/fashn/studio_tests")
+
+    def test_backend_dictionary_contract_rejects_v2_tuple(self):
+        test_id = "test-20261024t000000z-1234567890"
+        response = core.validate_backend_response(
+            {
+                "test_id": test_id,
+                "result_png": b"result",
+                "comparison_png": b"comparison",
+                "bundle_zip": b"bundle",
+                "metadata": {"test_id": test_id},
+            }
+        )
+        self.assertEqual(set(response), config.BACKEND_RESPONSE_KEYS)
+        with self.assertRaises(core.BackendContractError):
+            core.validate_backend_response((b"legacy-result", {"test_id": test_id}))
+        with self.assertRaises(core.BackendContractError):
+            core.validate_backend_response({"test_id": test_id})
 
     def test_valid_generation_config_is_normalized(self):
         result = core.validate_generation_config("tops", "flat-lay", 20.0, 42.0)
@@ -70,7 +137,10 @@ class FashnModalMigrationTests(unittest.TestCase):
     def test_error_messages_redact_secrets_and_remain_friendly(self):
         summary = core.safe_error_summary(RuntimeError("token=ak-exampleSecret123"))
         self.assertNotIn("exampleSecret123", summary)
-        oom = core.friendly_error_message(RuntimeError("CUDA out of memory"), "test-20261024t000000z-1234567890")
+        oom = core.friendly_error_message(
+            RuntimeError("CUDA out of memory"),
+            "test-20261024t000000z-1234567890",
+        )
         self.assertIn("ran out of memory", oom)
         self.assertIn("Reference", oom)
         missing = core.friendly_error_message(
@@ -121,6 +191,7 @@ class FashnModalMigrationTests(unittest.TestCase):
         self.assertIn("--force-reinstall --no-deps", source)
         self.assertIn("onnxruntime-gpu=={ONNXRUNTIME_RUNTIME_VERSION}", source)
         self.assertIn('final_status = "blocked"', source)
+        self.assertIn("return validate_backend_response(", source)
         self.assertNotIn(".deploy(", source)
         self.assertNotIn(".remote(", source)
 
@@ -133,13 +204,96 @@ class FashnModalMigrationTests(unittest.TestCase):
             "Test History",
             "friendly_error_message",
             "queue=False",
+            "response = validate_backend_response(",
         ):
             self.assertIn(required, source)
         self.assertNotIn(".deploy(", source)
 
+    def test_modal_definitions_import_with_canary_names_without_remote_calls(self):
+        class FakeImage:
+            def __init__(self, operation, *values, **options):
+                self.operations = [(operation, values, options)]
+
+            def _record(self, operation, *values, **options):
+                self.operations.append((operation, values, options))
+                return self
+
+            def apt_install(self, *values, **options):
+                return self._record("apt_install", *values, **options)
+
+            def pip_install(self, *values, **options):
+                return self._record("pip_install", *values, **options)
+
+            def run_commands(self, *values, **options):
+                return self._record("run_commands", *values, **options)
+
+            def add_local_python_source(self, *values, **options):
+                return self._record("add_local_python_source", *values, **options)
+
+        class ImageFactory:
+            @staticmethod
+            def debian_slim(*values, **options):
+                return FakeImage("debian_slim", *values, **options)
+
+        class FakeApp:
+            def __init__(self, name):
+                self.name = name
+                self.functions = []
+
+            def function(self, **options):
+                def decorate(function):
+                    function._modal_options = options
+                    self.functions.append(function.__name__)
+                    return function
+
+                return decorate
+
+        class FakeNamedResource:
+            def __init__(self, name):
+                self.name = name
+
+        class VolumeFactory:
+            @staticmethod
+            def from_name(name):
+                return FakeNamedResource(name)
+
+        class SecretFactory:
+            @staticmethod
+            def from_name(name):
+                return FakeNamedResource(name)
+
+        fake_modal = types.ModuleType("modal")
+        fake_modal.Image = ImageFactory
+        fake_modal.App = FakeApp
+        fake_modal.Volume = VolumeFactory
+        fake_modal.Secret = SecretFactory
+        fake_modal.asgi_app = lambda: (lambda function: function)
+
+        module_names = ("fashn_modal.backend", "fashn_modal.studio_v3")
+        for name in module_names:
+            sys.modules.pop(name, None)
+        try:
+            with patch.dict(sys.modules, {"modal": fake_modal}):
+                backend = importlib.import_module("fashn_modal.backend")
+                studio = importlib.import_module("fashn_modal.studio_v3")
+            self.assertEqual(backend.gpu_app.name, config.BACKEND_APP_NAME)
+            self.assertEqual(backend.volume.name, "fashn-vton-storage")
+            self.assertEqual(
+                backend.gpu_app.functions,
+                ["generate_tryon", "list_test_history", "get_test_bundle"],
+            )
+            self.assertEqual(studio.studio_app.name, config.STUDIO_APP_NAME)
+            self.assertEqual(studio.studio_auth.name, "fashn-testing-auth")
+            self.assertEqual(studio.studio_app.functions, ["web_studio"])
+        finally:
+            for name in module_names:
+                sys.modules.pop(name, None)
+
     def test_private_notebook_is_ignored_and_code_has_no_private_names(self):
         ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
         self.assertIn("notebooks/fashn_modal_development_backup.ipynb.ipynb", ignore)
+        for pattern in (".env", ".env.*", "*.pem", "*.key", ".venv-*/", "*backup*.ipynb"):
+            self.assertIn(pattern, ignore)
         combined = "\n".join(
             path.read_text(encoding="utf-8") for path in PACKAGE.glob("*.py")
         )

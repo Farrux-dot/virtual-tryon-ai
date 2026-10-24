@@ -1,9 +1,31 @@
-# FASHN Modal Evaluation Modules
+# FASHN Modal Studio v3 Canary
 
 This package is the maintainable extraction of the working FASHN VTON Modal
 backend and authenticated Gradio Testing Studio. It supports approved model
 evaluation only. Importing these modules does not deploy an application, build
 an image, make a remote call, or allocate a GPU.
+
+## Isolation from Studio v2
+
+Studio v3 is configured as a separate canary and must not be deployed over the
+working Studio v2 applications.
+
+| Resource | Studio v2 protected name | Studio v3 canary name |
+|---|---|---|
+| Backend application | `fashn-vton-backend` | `fashn-vton-backend-v3-canary` |
+| Studio application | `fashn-testing-studio` | `fashn-testing-studio-v3-canary` |
+| GPU function | `generate_tryon` | `generate_tryon` |
+| Volume | `fashn-vton-storage` | `fashn-vton-storage` |
+| Secret | `fashn-testing-auth` | `fashn-testing-auth` |
+
+The shared Volume and Secret are intentionally preserved. Canary test records
+use `/mnt/fashn/studio_tests_v3_canary/<test-id>/`, while Studio v2 retains its
+existing `/mnt/fashn/studio_tests/<test-id>/` records. The Studio v3 temporary
+download cache also uses its own `fashn-studio-v3-canary-downloads` directory.
+
+The Studio and backend share one validated dictionary response contract. A
+legacy Studio v2 tuple response, missing field, unexpected field, empty binary
+artifact, or mismatched test ID stops the request with a version-mismatch error.
 
 ## Extraction record
 
@@ -24,69 +46,146 @@ The notebook is ignored by Git because its outputs contain deployment URLs,
 transient token identifiers, and embedded images. Ignoring it does not delete
 or alter the local backup.
 
-The image intentionally preserves the notebook's proven two-stage ONNX Runtime
-installation: dependencies are resolved with `onnxruntime-gpu==1.31.0`, then
-the runtime wheel is replaced with `1.26.0` using `--no-deps`. This unusual
-sequence is retained rather than replaced with an untested dependency layout.
+## Runtime and dependency provenance
+
+The image preserves the notebook's Python 3.12, PyTorch 2.8.0,
+TorchVision 0.23.0, CUDA 12.8 wheel channel, Transformers 4.56.0,
+FASHN Human Parser 0.1.1, ONNX 1.19.1, OpenCV 5.0.0.93, and two-stage ONNX
+Runtime installation. Dependencies are first resolved with ONNX Runtime GPU
+1.31.0, then the runtime wheel is replaced with 1.26.0 using `--no-deps`.
+
+Previously unconstrained direct packages now reuse exact versions from the
+repository's prepared FASHN RunPod runtime:
+
+| Package | Pinned version | Evidence status |
+|---|---:|---|
+| Safetensors | 0.4.5 | Recorded in `runpod/fashn_vton/requirements.runtime.txt` |
+| Hugging Face Hub | 0.26.2 | Recorded in the RunPod runtime lock |
+| Pillow | 11.0.0 | Recorded in the RunPod runtime lock |
+| NumPy | 1.26.4 | Recorded in the RunPod runtime lock |
+| Matplotlib | 3.9.2 | Recorded in the RunPod runtime lock |
+| tqdm | 4.66.6 | Recorded in the RunPod runtime lock |
+
+These versions are verified repository selections, not a claim that this exact
+combination has already completed a fresh Modal image build with PyTorch 2.8.0.
+Modal's resolved transitive dependency set also remains unpinned. The first
+approved canary build must run `pip check`, record `pip freeze --all`, and stop
+on any resolver, native-library, or import error. Do not adjust versions during
+that paid build without review.
 
 ## Modules
 
-- `config.py` contains the validated source revision, Modal object names,
-  dependency versions, limits, and persistent paths.
-- `requirements-deploy.txt` pins the Modal client version recorded by the
-  working notebook; it is for a future isolated deployment environment.
-- `core.py` contains pure request validation, run identifiers, status events,
-  and error redaction.
+- `config.py` contains canary names, the source revision, dependency versions,
+  limits, and persistent paths.
+- `requirements-deploy.txt` pins the minimal Modal client for the isolated
+  Windows deployment environment.
+- `core.py` contains validation, the shared backend response contract, run
+  identifiers, status events, and error redaction.
 - `artifacts.py` creates side-by-side comparisons, downloadable ZIP bundles,
   and durable test history.
 - `backend.py` defines one L4 GPU inference function plus two CPU-only history
   and bundle functions.
-- `studio_v3.py` defines the authenticated Studio v3 interface.
+- `studio_v3.py` defines the authenticated Studio v3 interface and looks up only
+  `fashn-vton-backend-v3-canary`.
 
 Each completed test stores the normalized person and garment images, generated
-result, comparison, metadata, and downloadable ZIP under
-`/mnt/fashn/studio_tests/<test-id>/`. Failed runs retain metadata and a redacted
-error log. Missing weights or parser cache produce a `blocked` record with a
-clear next action. The Studio does not retry failed GPU runs automatically.
+result, comparison, metadata, and downloadable ZIP in the canary namespace.
+Failed runs retain metadata and a redacted error log. Missing weights or parser
+cache produce a `blocked` record with a clear next action. The Studio does not
+retry failed GPU runs automatically.
 
 ## Local validation
 
-These checks do not install dependencies, contact Modal, or use a GPU:
+Run these checks from the repository root. They do not contact Modal or use a
+GPU:
 
 ```powershell
-python -m compileall -q fashn_modal tests/test_fashn_modal_migration.py
-python -m unittest tests.test_fashn_modal_migration -v
+python3.12 -m compileall -q fashn_modal tests/test_fashn_modal_migration.py
+python3.12 -m unittest tests.test_fashn_modal_migration -v
+git diff --check
 ```
 
-No local package installation is part of this migration. For a future approved
-deployment, create an isolated Python 3.12 environment and install
-`requirements-deploy.txt` there rather than changing the project machine's
-global environment.
+## Isolated Windows Modal CLI
 
-## Deployment sequence requiring approval
+Python 3.12 is required. The environment contains the Modal client and its CLI
+dependencies only; GPU libraries and model weights belong in Modal, not on the
+Windows computer.
 
-Do not run these commands until deployment and possible image rebuilds are
-explicitly approved.
+```powershell
+python3.12 -m venv .venv-modal
+.\.venv-modal\Scripts\python.exe -m pip install --requirement fashn_modal\requirements-deploy.txt
+.\.venv-modal\Scripts\python.exe -m pip check
+.\.venv-modal\Scripts\python.exe -m modal --version
+```
 
-1. Review `git diff` and confirm the notebook backup remains local and ignored.
-2. Confirm the existing Modal app, Volume, secret, and function names have not
-   changed in the dashboard.
-3. Deploy the backend definition:
+Authentication and all commands below contact Modal. Do not run them until the
+corresponding cloud action is approved.
 
-   ```powershell
-   modal deploy -m fashn_modal.backend
-   ```
+```powershell
+.\.venv-modal\Scripts\python.exe -m modal setup
+.\.venv-modal\Scripts\python.exe -m modal token info
+```
 
-4. Confirm the deployment defines `generate_tryon`, `list_test_history`, and
-   `get_test_bundle`. Do not invoke the GPU function yet.
-5. Deploy Studio v3:
+## Canary deployment requiring approval
 
-   ```powershell
-   modal deploy -m fashn_modal.studio_v3
-   ```
+### Read-only resource confirmation
 
-6. Open the authenticated Studio, run input validation, and verify history
-   without generating an image.
-7. After separate GPU execution approval, run one official or authorized smoke
-   test. Review the saved comparison and complete ZIP before any further cases.
+Before deployment, record the current v2 and canary state:
 
+```powershell
+$modal = ".\.venv-modal\Scripts\python.exe"
+& $modal -m modal app info fashn-vton-backend
+& $modal -m modal app info fashn-testing-studio
+& $modal -m modal app list
+& $modal -m modal volume list
+& $modal -m modal secret list
+```
+
+Confirm that the existing v2 applications remain deployed, the
+`fashn-vton-storage` Volume exists, and the `fashn-testing-auth` Secret exists.
+Do not invoke `generate_tryon` during this check.
+
+### Deploy the isolated canary
+
+Run only after explicit deployment approval:
+
+```powershell
+$modal = ".\.venv-modal\Scripts\python.exe"
+
+& $modal -m modal deploy -m fashn_modal.backend --strategy rolling
+& $modal -m modal app info fashn-vton-backend-v3-canary
+
+& $modal -m modal deploy -m fashn_modal.studio_v3 --strategy rolling
+& $modal -m modal app info fashn-testing-studio-v3-canary
+```
+
+Verify that the backend exposes `generate_tryon`, `list_test_history`, and
+`get_test_bundle`. Open only the canary Studio URL and verify authentication,
+friendly input validation, empty or canary-only history, and bundle handling.
+Do not generate an image until GPU execution receives separate approval.
+
+### Canary rollback and removal
+
+Record deployment history before changing a canary:
+
+```powershell
+& $modal -m modal app history fashn-vton-backend-v3-canary
+& $modal -m modal app history fashn-testing-studio-v3-canary
+```
+
+If the Modal workspace supports rollback and the canary has a known-good prior
+version, roll back only the canary application to the recorded version. If this
+is its first version or rollback is unavailable, leave Studio v2 untouched and
+stop only the canary applications after preserving logs:
+
+```powershell
+& $modal -m modal app logs fashn-vton-backend-v3-canary --tail 1000 --timestamps
+& $modal -m modal app logs fashn-testing-studio-v3-canary --tail 1000 --timestamps
+& $modal -m modal app stop fashn-testing-studio-v3-canary
+& $modal -m modal app stop fashn-vton-backend-v3-canary
+```
+
+`modal app stop` is destructive for that canary deployment and therefore needs
+separate approval. It does not target either Studio v2 application, the shared
+Volume, or the shared Secret. Redeploy the canary modules after a correction;
+do not rename or stop the v2 applications as part of v3 rollback.

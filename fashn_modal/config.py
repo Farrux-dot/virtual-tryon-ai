@@ -5,12 +5,14 @@ from pathlib import PurePosixPath
 
 SOURCE_REVISION = "7c0f10af3f91ad4048fe9729c470a13ef905d25a"
 
-BACKEND_APP_NAME = "fashn-vton-backend"
+DEPLOYMENT_CHANNEL = "v3-canary"
+
+BACKEND_APP_NAME = "fashn-vton-backend-v3-canary"
 BACKEND_FUNCTION_NAME = "generate_tryon"
 HISTORY_FUNCTION_NAME = "list_test_history"
 BUNDLE_FUNCTION_NAME = "get_test_bundle"
 
-STUDIO_APP_NAME = "fashn-testing-studio"
+STUDIO_APP_NAME = "fashn-testing-studio-v3-canary"
 STUDIO_FUNCTION_NAME = "web_studio"
 STUDIO_SECRET_NAME = "fashn-testing-auth"
 
@@ -18,7 +20,9 @@ VOLUME_NAME = "fashn-vton-storage"
 VOLUME_MOUNT = PurePosixPath("/mnt/fashn")
 WEIGHTS_DIR = VOLUME_MOUNT / "weights"
 HF_CACHE_DIR = VOLUME_MOUNT / "huggingface-cache"
-TESTS_DIR = VOLUME_MOUNT / "studio_tests"
+TEST_STORAGE_NAMESPACE = "studio_tests_v3_canary"
+TESTS_DIR = VOLUME_MOUNT / TEST_STORAGE_NAMESPACE
+DOWNLOAD_NAMESPACE = "fashn-studio-v3-canary-downloads"
 REQUIRED_WEIGHT_FILES = (
     "model.safetensors",
     "dwpose/yolox_l.onnx",
@@ -54,17 +58,27 @@ GPU_PACKAGES = (
     "onnx==1.19.1",
     f"onnxruntime-gpu=={ONNXRUNTIME_BUILD_VERSION}",
     "opencv-python==5.0.0.93",
-    "safetensors",
-    "huggingface_hub",
-    "pillow",
-    "numpy",
-    "matplotlib",
-    "tqdm",
+    "safetensors==0.4.5",
+    "huggingface_hub==0.26.2",
+    "pillow==11.0.0",
+    "numpy==1.26.4",
+    "matplotlib==3.9.2",
+    "tqdm==4.66.6",
 )
 
 STUDIO_PACKAGES = (
     "gradio==5.50.0",
     "fastapi==0.116.1",
-    "pillow",
+    "pillow==11.0.0",
+)
+
+BACKEND_RESPONSE_KEYS = frozenset(
+    {
+        "test_id",
+        "result_png",
+        "comparison_png",
+        "bundle_zip",
+        "metadata",
+    }
 )
 

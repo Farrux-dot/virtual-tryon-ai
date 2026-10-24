@@ -1,6 +1,9 @@
 # Local Modal notebook backup. It contains execution outputs, deployment URLs,
 # transient token identifiers, and embedded images; keep it local and unchanged.
 notebooks/fashn_modal_development_backup.ipynb.ipynb
+*backup*.ipynb
+*.ipynb.bak
+.ipynb_checkpoints/
 
 # Authorized evaluation inputs and generated artifacts must not enter Git.
 fashn_modal/local_inputs/
@@ -11,4 +14,17 @@ fashn_modal/downloads/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Credentials and private key material must never enter Git.
+.env
+.env.*
+!.env.example
+!.env.template
+*.pem
+*.key
+
+# Local isolated Python environments.
+.venv/
+.venv-*/
+venv/
 

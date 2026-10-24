@@ -11,6 +11,7 @@ from uuid import uuid4
 from .config import (
     ALLOWED_CATEGORIES,
     ALLOWED_PHOTO_TYPES,
+    BACKEND_RESPONSE_KEYS,
     MAX_IMAGE_BYTES,
     MAX_SEED,
     MAX_STEPS,
@@ -35,6 +36,10 @@ class RequestValidationError(ValueError):
 
 class ModelAssetError(RuntimeError):
     """A missing persistent model asset that blocks inference."""
+
+
+class BackendContractError(RuntimeError):
+    """A Studio/backend version mismatch that must stop the request."""
 
 
 @dataclass(frozen=True)
@@ -127,6 +132,47 @@ def validate_image_payload(payload: bytes, label: str) -> bytes:
     return normalized
 
 
+def validate_backend_response(response: Any) -> dict[str, Any]:
+    """Validate the Studio v3 dictionary contract returned by its canary backend."""
+
+    if not isinstance(response, dict):
+        raise BackendContractError(
+            "Studio v3 requires the canary backend dictionary response."
+        )
+
+    actual_keys = set(response)
+    if actual_keys != BACKEND_RESPONSE_KEYS:
+        missing = sorted(BACKEND_RESPONSE_KEYS - actual_keys)
+        unexpected = sorted(actual_keys - BACKEND_RESPONSE_KEYS)
+        details = []
+        if missing:
+            details.append("missing: " + ", ".join(missing))
+        if unexpected:
+            details.append("unexpected: " + ", ".join(unexpected))
+        raise BackendContractError(
+            "Backend response fields do not match (" + "; ".join(details) + ")."
+        )
+
+    test_id = validate_test_id(response["test_id"])
+    for key in ("result_png", "comparison_png", "bundle_zip"):
+        if not isinstance(response[key], (bytes, bytearray)) or not response[key]:
+            raise BackendContractError(f"Backend response field {key} must contain bytes.")
+
+    metadata = response["metadata"]
+    if not isinstance(metadata, dict):
+        raise BackendContractError("Backend response metadata must be a dictionary.")
+    if metadata.get("test_id") != test_id:
+        raise BackendContractError("Backend response test IDs do not match.")
+
+    return {
+        "test_id": test_id,
+        "result_png": bytes(response["result_png"]),
+        "comparison_png": bytes(response["comparison_png"]),
+        "bundle_zip": bytes(response["bundle_zip"]),
+        "metadata": dict(metadata),
+    }
+
+
 def redact_secrets(message: str) -> str:
     redacted = str(message)
     for pattern in SECRET_PATTERNS:
@@ -147,6 +193,12 @@ def friendly_error_message(error: BaseException, test_id: str | None = None) -> 
         return "The GPU ran out of memory. No automatic retry was attempted." + reference
     if "timeout" in text or "timed out" in text:
         return "Generation timed out. Check the backend log before retrying." + reference
+    if isinstance(error, BackendContractError):
+        return (
+            "Studio and backend versions do not match. "
+            "Stop and inspect the canary deployment names."
+            + reference
+        )
     if isinstance(error, ModelAssetError) or (
         "not found" in text and any(word in text for word in ("weight", "asset", "model"))
     ):

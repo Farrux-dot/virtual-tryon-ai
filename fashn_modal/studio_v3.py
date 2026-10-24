@@ -14,6 +14,7 @@ from fashn_modal.config import (
     BACKEND_APP_NAME,
     BACKEND_FUNCTION_NAME,
     BUNDLE_FUNCTION_NAME,
+    DOWNLOAD_NAMESPACE,
     HISTORY_FUNCTION_NAME,
     MAX_STEPS,
     MIN_STEPS,
@@ -63,6 +64,7 @@ def web_studio():
         safe_error_summary,
         status_event,
         validate_generation_config,
+        validate_backend_response,
         validate_image_payload,
         validate_test_id,
     )
@@ -75,7 +77,7 @@ def web_studio():
     backend = modal.Function.from_name(BACKEND_APP_NAME, BACKEND_FUNCTION_NAME)
     history_backend = modal.Function.from_name(BACKEND_APP_NAME, HISTORY_FUNCTION_NAME)
     bundle_backend = modal.Function.from_name(BACKEND_APP_NAME, BUNDLE_FUNCTION_NAME)
-    download_root = Path(tempfile.gettempdir()) / "fashn-studio-downloads"
+    download_root = Path(tempfile.gettempdir()) / DOWNLOAD_NAMESPACE
     download_root.mkdir(parents=True, exist_ok=True)
 
     def encode_image(image, label: str) -> bytes:
@@ -128,14 +130,16 @@ def web_studio():
                 )
             )
 
-            response = backend.remote(
-                person_payload,
-                garment_payload,
-                config.category,
-                config.photo_type,
-                config.steps,
-                config.seed,
-                test_id,
+            response = validate_backend_response(
+                backend.remote(
+                    person_payload,
+                    garment_payload,
+                    config.category,
+                    config.photo_type,
+                    config.steps,
+                    config.seed,
+                    test_id,
+                )
             )
             metadata = response["metadata"]
             result_image = Image.open(io.BytesIO(response["result_png"])).convert("RGB")
