@@ -1,0 +1,70 @@
+"""Shared, side-effect-free configuration for the Modal backend and Studio."""
+
+from pathlib import PurePosixPath
+
+
+SOURCE_REVISION = "7c0f10af3f91ad4048fe9729c470a13ef905d25a"
+
+BACKEND_APP_NAME = "fashn-vton-backend"
+BACKEND_FUNCTION_NAME = "generate_tryon"
+HISTORY_FUNCTION_NAME = "list_test_history"
+BUNDLE_FUNCTION_NAME = "get_test_bundle"
+
+STUDIO_APP_NAME = "fashn-testing-studio"
+STUDIO_FUNCTION_NAME = "web_studio"
+STUDIO_SECRET_NAME = "fashn-testing-auth"
+
+VOLUME_NAME = "fashn-vton-storage"
+VOLUME_MOUNT = PurePosixPath("/mnt/fashn")
+WEIGHTS_DIR = VOLUME_MOUNT / "weights"
+HF_CACHE_DIR = VOLUME_MOUNT / "huggingface-cache"
+TESTS_DIR = VOLUME_MOUNT / "studio_tests"
+REQUIRED_WEIGHT_FILES = (
+    "model.safetensors",
+    "dwpose/yolox_l.onnx",
+    "dwpose/dw-ll_ucoco_384.onnx",
+)
+
+GPU_TYPE = "L4"
+MAX_IMAGE_BYTES = 10_000_000
+MAX_IMAGE_PIXELS = 40_000_000
+MAX_IMAGE_SIDE = 8_192
+MAX_HISTORY_ROWS = 100
+
+ALLOWED_CATEGORIES = ("tops", "bottoms", "one-pieces")
+ALLOWED_PHOTO_TYPES = ("flat-lay", "model")
+MIN_STEPS = 10
+MAX_STEPS = 50
+STEP_INCREMENT = 5
+MIN_SEED = 0
+MAX_SEED = 2**32 - 1
+
+PYTHON_VERSION = "3.12"
+MODAL_CLIENT_VERSION = "1.6.2"
+TORCH_VERSION = "2.8.0"
+TORCHVISION_VERSION = "0.23.0"
+PYTORCH_INDEX_URL = "https://download.pytorch.org/whl/cu128"
+ONNXRUNTIME_BUILD_VERSION = "1.31.0"
+ONNXRUNTIME_RUNTIME_VERSION = "1.26.0"
+
+GPU_PACKAGES = (
+    "transformers==4.56.0",
+    "einops==0.8.2",
+    "fashn-human-parser==0.1.1",
+    "onnx==1.19.1",
+    f"onnxruntime-gpu=={ONNXRUNTIME_BUILD_VERSION}",
+    "opencv-python==5.0.0.93",
+    "safetensors",
+    "huggingface_hub",
+    "pillow",
+    "numpy",
+    "matplotlib",
+    "tqdm",
+)
+
+STUDIO_PACKAGES = (
+    "gradio==5.50.0",
+    "fastapi==0.116.1",
+    "pillow",
+)
+

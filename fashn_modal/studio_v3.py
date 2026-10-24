@@ -1,0 +1,311 @@
+"""Authenticated Gradio Testing Studio v3 for the FASHN Modal backend.
+
+The module defines a deployable ASGI application but performs no deployment or
+remote call when imported.
+"""
+
+from __future__ import annotations
+
+import modal
+
+from fashn_modal.config import (
+    ALLOWED_CATEGORIES,
+    ALLOWED_PHOTO_TYPES,
+    BACKEND_APP_NAME,
+    BACKEND_FUNCTION_NAME,
+    BUNDLE_FUNCTION_NAME,
+    HISTORY_FUNCTION_NAME,
+    MAX_STEPS,
+    MIN_STEPS,
+    PYTHON_VERSION,
+    STEP_INCREMENT,
+    STUDIO_APP_NAME,
+    STUDIO_PACKAGES,
+    STUDIO_SECRET_NAME,
+)
+
+
+studio_image = (
+    modal.Image.debian_slim(python_version=PYTHON_VERSION)
+    .pip_install(*STUDIO_PACKAGES)
+    .add_local_python_source("fashn_modal")
+)
+studio_app = modal.App(STUDIO_APP_NAME)
+studio_auth = modal.Secret.from_name(STUDIO_SECRET_NAME)
+
+
+@studio_app.function(
+    image=studio_image,
+    secrets=[studio_auth],
+    cpu=0.5,
+    memory=1024,
+    timeout=600,
+    max_containers=1,
+    min_containers=0,
+)
+@modal.asgi_app()
+def web_studio():
+    import io
+    import json
+    import os
+    from pathlib import Path
+    import tempfile
+
+    from fastapi import FastAPI
+    import gradio as gr
+    from PIL import Image
+
+    from fashn_modal.artifacts import history_rows
+    from fashn_modal.core import (
+        RequestValidationError,
+        friendly_error_message,
+        new_test_id,
+        safe_error_summary,
+        status_event,
+        validate_generation_config,
+        validate_image_payload,
+        validate_test_id,
+    )
+
+    username = os.environ.get("FASHN_TEST_USER", "")
+    password = os.environ.get("FASHN_TEST_PASSWORD", "")
+    if not username or not password:
+        raise RuntimeError("Studio authentication secret is incomplete.")
+
+    backend = modal.Function.from_name(BACKEND_APP_NAME, BACKEND_FUNCTION_NAME)
+    history_backend = modal.Function.from_name(BACKEND_APP_NAME, HISTORY_FUNCTION_NAME)
+    bundle_backend = modal.Function.from_name(BACKEND_APP_NAME, BUNDLE_FUNCTION_NAME)
+    download_root = Path(tempfile.gettempdir()) / "fashn-studio-downloads"
+    download_root.mkdir(parents=True, exist_ok=True)
+
+    def encode_image(image, label: str) -> bytes:
+        if image is None:
+            raise RequestValidationError(f"Upload the {label.lower()} first.")
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="PNG")
+        return validate_image_payload(buffer.getvalue(), label)
+
+    def validate_inputs(person_image, garment_image, category, photo_type, steps, seed):
+        try:
+            config = validate_generation_config(category, photo_type, steps, seed)
+            person_payload = encode_image(person_image, "Person image")
+            garment_payload = encode_image(garment_image, "Garment image")
+        except RequestValidationError as error:
+            return f"NOT READY | {error}"
+
+        return (
+            "READY | "
+            f"Person {person_image.width}x{person_image.height}, "
+            f"{len(person_payload) / 1_000_000:.2f} MB | "
+            f"Garment {garment_image.width}x{garment_image.height}, "
+            f"{len(garment_payload) / 1_000_000:.2f} MB | "
+            f"{config.category}, {config.photo_type}, {config.steps} steps, seed {config.seed}. "
+            "This validation did not allocate a GPU."
+        )
+
+    def save_download(test_id: str, filename: str, payload: bytes) -> str:
+        safe_id = validate_test_id(test_id)
+        target_dir = download_root / safe_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / filename
+        target.write_bytes(payload)
+        return str(target)
+
+    def generate(person_image, garment_image, category, photo_type, steps, seed):
+        test_id = new_test_id()
+        try:
+            config = validate_generation_config(category, photo_type, steps, seed)
+            person_payload = encode_image(person_image, "Person image")
+            garment_payload = encode_image(garment_image, "Garment image")
+            print(
+                json.dumps(
+                    status_event(
+                        test_id,
+                        "queued",
+                        "Wait for the single GPU backend container",
+                    ),
+                    sort_keys=True,
+                )
+            )
+
+            response = backend.remote(
+                person_payload,
+                garment_payload,
+                config.category,
+                config.photo_type,
+                config.steps,
+                config.seed,
+                test_id,
+            )
+            metadata = response["metadata"]
+            result_image = Image.open(io.BytesIO(response["result_png"])).convert("RGB")
+            comparison_image = Image.open(io.BytesIO(response["comparison_png"])).convert("RGB")
+            comparison_file = save_download(
+                test_id,
+                f"{test_id}-comparison.png",
+                response["comparison_png"],
+            )
+            bundle_file = save_download(
+                test_id,
+                f"{test_id}-results.zip",
+                response["bundle_zip"],
+            )
+            status = (
+                f"SUCCESS | Test {test_id} | "
+                f"Load {metadata['load_seconds']}s | "
+                f"Inference {metadata['inference_seconds']}s | "
+                f"Peak allocated {metadata['peak_allocated_gib']} GiB. "
+                "Review the comparison before judging quality."
+            )
+            return result_image, comparison_image, comparison_file, bundle_file, status
+        except RequestValidationError as error:
+            raise gr.Error(str(error)) from error
+        except Exception as error:
+            print(f"Backend call failed for {test_id}: {safe_error_summary(error)}")
+            raise gr.Error(friendly_error_message(error, test_id)) from error
+
+    def refresh_history():
+        try:
+            records = history_backend.remote(25)
+            return history_rows(records), f"Loaded {len(records)} recent tests."
+        except Exception as error:
+            print(f"History refresh failed: {safe_error_summary(error)}")
+            raise gr.Error("Test history could not be loaded. Check the backend logs.") from error
+
+    def download_existing(test_id: str):
+        try:
+            safe_id = validate_test_id(test_id)
+            payload = bundle_backend.remote(safe_id)
+            path = save_download(safe_id, f"{safe_id}-results.zip", payload)
+            return path, f"Bundle ready for {safe_id}."
+        except RequestValidationError as error:
+            raise gr.Error(str(error)) from error
+        except Exception as error:
+            print(f"Bundle download failed: {safe_error_summary(error)}")
+            raise gr.Error("That result bundle could not be loaded.") from error
+
+    with gr.Blocks(title="FASHN Virtual Try-On Testing Studio v3") as demo:
+        gr.Markdown("# FASHN Virtual Try-On Testing Studio v3")
+        gr.Markdown(
+            "Validate authorized evaluation photographs, run one controlled test, "
+            "and download the comparison and complete evidence bundle."
+        )
+
+        with gr.Tab("Generate"):
+            with gr.Row():
+                person = gr.Image(label="Person Image", type="pil", height=360)
+                garment = gr.Image(label="Garment Image", type="pil", height=360)
+                result = gr.Image(
+                    label="Generated Result",
+                    type="pil",
+                    height=360,
+                    interactive=False,
+                )
+
+            with gr.Row():
+                category = gr.Dropdown(
+                    choices=list(ALLOWED_CATEGORIES),
+                    value="tops",
+                    label="Garment Category",
+                )
+                photo_type = gr.Dropdown(
+                    choices=list(ALLOWED_PHOTO_TYPES),
+                    value="flat-lay",
+                    label="Garment Photo Type",
+                )
+                steps = gr.Slider(
+                    minimum=MIN_STEPS,
+                    maximum=MAX_STEPS,
+                    value=20,
+                    step=STEP_INCREMENT,
+                    label="Diffusion Steps",
+                )
+                seed = gr.Number(value=42, precision=0, label="Random Seed")
+
+            with gr.Row():
+                validate_button = gr.Button("Validate Inputs")
+                generate_button = gr.Button("Generate Try-On", variant="primary")
+
+            status = gr.Textbox(label="Status", interactive=False)
+            comparison = gr.Image(
+                label="Person Garment Result Comparison",
+                type="pil",
+                interactive=False,
+            )
+            with gr.Row():
+                comparison_download = gr.File(label="Download Comparison")
+                bundle_download = gr.File(label="Download Complete Test Bundle")
+
+            inputs = [person, garment, category, photo_type, steps, seed]
+            validate_button.click(
+                fn=validate_inputs,
+                inputs=inputs,
+                outputs=status,
+                queue=False,
+            )
+            generate_button.click(
+                fn=generate,
+                inputs=inputs,
+                outputs=[
+                    result,
+                    comparison,
+                    comparison_download,
+                    bundle_download,
+                    status,
+                ],
+                queue=False,
+                concurrency_limit=1,
+            )
+
+        with gr.Tab("Test History"):
+            refresh_button = gr.Button("Refresh Test History")
+            history_status = gr.Textbox(label="History Status", interactive=False)
+            history = gr.Dataframe(
+                headers=[
+                    "Test ID",
+                    "Status",
+                    "Created UTC",
+                    "Category",
+                    "Photo Type",
+                    "Steps",
+                    "Seed",
+                    "Seconds",
+                ],
+                datatype=["str", "str", "str", "str", "str", "number", "number", "number"],
+                interactive=False,
+                wrap=True,
+            )
+            refresh_button.click(
+                fn=refresh_history,
+                outputs=[history, history_status],
+                queue=False,
+            )
+
+            selected_test_id = gr.Textbox(label="Test ID to Download")
+            download_button = gr.Button("Prepare Existing Test Bundle")
+            existing_bundle = gr.File(label="Existing Test Bundle")
+            download_button.click(
+                fn=download_existing,
+                inputs=selected_test_id,
+                outputs=[existing_bundle, history_status],
+                queue=False,
+            )
+
+    api = FastAPI()
+    return gr.mount_gradio_app(
+        api,
+        demo,
+        path="/",
+        auth=(username, password),
+        show_api=False,
+        show_error=False,
+        max_file_size="10mb",
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(
+        "This is a Modal deployment module. Use 'modal deploy -m fashn_modal.studio_v3' "
+        "only after deployment approval."
+    )
+
