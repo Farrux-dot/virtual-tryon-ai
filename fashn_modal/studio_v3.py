@@ -23,6 +23,9 @@ from fashn_modal.config import (
     STUDIO_APP_NAME,
     STUDIO_PACKAGES,
     STUDIO_SECRET_NAME,
+    TESTS_DIR,
+    VOLUME_MOUNT,
+    VOLUME_NAME,
 )
 
 
@@ -33,11 +36,13 @@ studio_image = (
 )
 studio_app = modal.App(STUDIO_APP_NAME)
 studio_auth = modal.Secret.from_name(STUDIO_SECRET_NAME)
+studio_volume = modal.Volume.from_name(VOLUME_NAME)
 
 
 @studio_app.function(
     image=studio_image,
     secrets=[studio_auth],
+    volumes={str(VOLUME_MOUNT): studio_volume},
     cpu=0.5,
     memory=1024,
     timeout=600,
@@ -56,7 +61,11 @@ def web_studio():
     import gradio as gr
     from PIL import Image
 
-    from fashn_modal.artifacts import history_rows
+    from fashn_modal.artifacts import (
+        history_rows,
+        write_bytes_atomic,
+        write_json_atomic,
+    )
     from fashn_modal.core import (
         RequestValidationError,
         friendly_error_message,
@@ -65,8 +74,13 @@ def web_studio():
         status_event,
         validate_generation_config,
         validate_backend_response,
-        validate_image_payload,
         validate_test_id,
+    )
+    from fashn_modal.preprocessing import (
+        artifact_filenames,
+        build_preprocessing_record,
+        preprocessing_summary,
+        read_upload,
     )
 
     username = os.environ.get("FASHN_TEST_USER", "")
@@ -80,27 +94,60 @@ def web_studio():
     download_root = Path(tempfile.gettempdir()) / DOWNLOAD_NAMESPACE
     download_root.mkdir(parents=True, exist_ok=True)
 
-    def encode_image(image, label: str) -> bytes:
-        if image is None:
-            raise RequestValidationError(f"Upload the {label.lower()} first.")
-        buffer = io.BytesIO()
-        image.convert("RGB").save(buffer, format="PNG")
-        return validate_image_payload(buffer.getvalue(), label)
+    def prepare_inputs(person_upload, garment_upload, category, photo_type, steps, seed):
+        config = validate_generation_config(category, photo_type, steps, seed)
+        person_preprocessed = read_upload(person_upload, "Person image")
+        garment_preprocessed = read_upload(garment_upload, "Garment image")
+        return config, person_preprocessed, garment_preprocessed
+
+    def stage_inputs(test_id, person_preprocessed, garment_preprocessed):
+        person_names = artifact_filenames("person", person_preprocessed)
+        garment_names = artifact_filenames("garment", garment_preprocessed)
+        record = build_preprocessing_record(
+            person_preprocessed,
+            garment_preprocessed,
+            created_at_utc=status_event(
+                test_id,
+                "validated",
+                "Stage originals and inference-ready copies",
+            )["utc"],
+        )
+        test_dir = Path(TESTS_DIR) / test_id
+        studio_volume.reload()
+        test_dir.mkdir(parents=True, exist_ok=False)
+        write_bytes_atomic(
+            test_dir / person_names["original"], person_preprocessed.original_bytes
+        )
+        write_bytes_atomic(
+            test_dir / person_names["inference"], person_preprocessed.inference_bytes
+        )
+        write_bytes_atomic(
+            test_dir / garment_names["original"], garment_preprocessed.original_bytes
+        )
+        write_bytes_atomic(
+            test_dir / garment_names["inference"], garment_preprocessed.inference_bytes
+        )
+        write_json_atomic(test_dir / "preprocessing.json", record)
+        studio_volume.commit()
+        return record
 
     def validate_inputs(person_image, garment_image, category, photo_type, steps, seed):
         try:
-            config = validate_generation_config(category, photo_type, steps, seed)
-            person_payload = encode_image(person_image, "Person image")
-            garment_payload = encode_image(garment_image, "Garment image")
+            config, person_preprocessed, garment_preprocessed = prepare_inputs(
+                person_image,
+                garment_image,
+                category,
+                photo_type,
+                steps,
+                seed,
+            )
         except RequestValidationError as error:
             return f"NOT READY | {error}"
 
         return (
             "READY | "
-            f"Person {person_image.width}x{person_image.height}, "
-            f"{len(person_payload) / 1_000_000:.2f} MB | "
-            f"Garment {garment_image.width}x{garment_image.height}, "
-            f"{len(garment_payload) / 1_000_000:.2f} MB | "
+            f"{preprocessing_summary('Person', person_preprocessed)} | "
+            f"{preprocessing_summary('Garment', garment_preprocessed)} | "
             f"{config.category}, {config.photo_type}, {config.steps} steps, seed {config.seed}. "
             "This validation did not allocate a GPU."
         )
@@ -116,9 +163,15 @@ def web_studio():
     def generate(person_image, garment_image, category, photo_type, steps, seed):
         test_id = new_test_id()
         try:
-            config = validate_generation_config(category, photo_type, steps, seed)
-            person_payload = encode_image(person_image, "Person image")
-            garment_payload = encode_image(garment_image, "Garment image")
+            config, person_preprocessed, garment_preprocessed = prepare_inputs(
+                person_image,
+                garment_image,
+                category,
+                photo_type,
+                steps,
+                seed,
+            )
+            stage_inputs(test_id, person_preprocessed, garment_preprocessed)
             print(
                 json.dumps(
                     status_event(
@@ -132,8 +185,8 @@ def web_studio():
 
             response = validate_backend_response(
                 backend.remote(
-                    person_payload,
-                    garment_payload,
+                    person_preprocessed.inference_bytes,
+                    garment_preprocessed.inference_bytes,
                     config.category,
                     config.photo_type,
                     config.steps,
@@ -197,8 +250,20 @@ def web_studio():
 
         with gr.Tab("Generate"):
             with gr.Row():
-                person = gr.Image(label="Person Image", type="pil", height=360)
-                garment = gr.Image(label="Garment Image", type="pil", height=360)
+                person = gr.Image(
+                    label="Person Image",
+                    type="filepath",
+                    image_mode=None,
+                    sources=["upload"],
+                    height=360,
+                )
+                garment = gr.Image(
+                    label="Garment Image",
+                    type="filepath",
+                    image_mode=None,
+                    sources=["upload"],
+                    height=360,
+                )
                 result = gr.Image(
                     label="Generated Result",
                     type="pil",

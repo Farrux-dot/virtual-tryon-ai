@@ -94,6 +94,42 @@ Failed runs retain metadata and a redacted error log. Missing weights or parser
 cache produce a `blocked` record with a clear next action. The Studio does not
 retry failed GPU runs automatically.
 
+## Automatic image preprocessing
+
+Studio v3 accepts still JPEG, PNG, and WebP uploads. Its CPU container validates
+the file contents rather than trusting the filename, rejects corrupt or animated
+images, applies EXIF orientation, and checks the pixel and upload safety limits
+before calling the GPU function. An invalid image therefore stops in the Studio
+without a `generate_tryon` remote call.
+
+Images already within the 10 MB backend payload limit and the 8,192-pixel side
+limit pass through unchanged when no EXIF correction is required. Other images
+are processed in this order:
+
+1. Apply the orientation stored in EXIF metadata.
+2. Reduce a side longer than 8,192 pixels with Lanczos resampling. Images are
+   never enlarged.
+3. Try an optimized lossless encoding for PNG or WebP.
+4. For photographic images that still exceed 10 MB, use high-quality JPEG or
+   WebP compression and reduce dimensions only as needed. The minimum configured
+   quality is 80.
+
+The Studio allows an original upload of at most 50 MB and 40 million pixels.
+It stores the exact original bytes and the inference-ready bytes under separate
+filenames in the canary test directory before making the remote GPU call. The
+record includes original and inference dimensions, detected formats, byte sizes,
+SHA256 checksums, EXIF handling, resize scale, encoding method, lossless status,
+and quality. The result ZIP retains the legacy `person.png` and `garment.png`
+files and also includes the separate original and inference-ready files. The
+backend still accepts the same positional byte arguments and returns the same
+five-field dictionary.
+
+The Gradio image components use filepath uploads with `image_mode=None`. Gradio
+therefore passes a temporary file for a valid uploaded format without forcing an
+RGB conversion before our validator reads it. Original photographs remain in
+the private Modal Volume and must not be copied into Git. The pinned Gradio
+component behavior still requires a canary runtime check before any v2 rollout.
+
 ## Local validation
 
 Run these checks from the repository root. They do not contact Modal or use a
@@ -101,9 +137,23 @@ GPU:
 
 ```powershell
 python3.12 -m compileall -q fashn_modal tests/test_fashn_modal_migration.py
-python3.12 -m unittest tests.test_fashn_modal_migration -v
+python3.12 -m unittest tests.test_fashn_image_preprocessing tests.test_fashn_modal_migration -v
 git diff --check
 ```
+
+## Safest Studio v2 rollout
+
+Do not deploy these files over the working v2 applications. First deploy and
+validate the isolated v3 canary described below. Validation should cover JPEG,
+PNG, WebP, EXIF rotation, an input larger than 10 MB, bundle contents, canary
+history, and one separately approved GPU smoke test.
+
+After that evidence is reviewed, prepare a separate v2 release that imports the
+same `preprocessing.py` helper and stages originals in the existing v2 namespace.
+Keep the current `generate_tryon` arguments and response unchanged. Record the
+current v2 deployment version before deploying, use Modal's rolling strategy,
+and keep the recorded version available for rollback. This task does not modify
+or deploy Studio v2.
 
 ## Isolated Windows Modal CLI
 

@@ -284,6 +284,7 @@ class FashnModalMigrationTests(unittest.TestCase):
             )
             self.assertEqual(studio.studio_app.name, config.STUDIO_APP_NAME)
             self.assertEqual(studio.studio_auth.name, "fashn-testing-auth")
+            self.assertEqual(studio.studio_volume.name, "fashn-vton-storage")
             self.assertEqual(studio.studio_app.functions, ["web_studio"])
         finally:
             for name in module_names:
@@ -300,6 +301,23 @@ class FashnModalMigrationTests(unittest.TestCase):
         self.assertNotIn("person_custom_test", combined)
         self.assertNotIn("cream_sweater", combined)
         self.assertNotRegex(combined, r"ak-[A-Za-z0-9]{8,}")
+
+    def test_studio_preprocesses_before_remote_gpu_call(self):
+        source = (PACKAGE / "studio_v3.py").read_text(encoding="utf-8")
+        generate_start = source.index("    def generate(")
+        generate_end = source.index("    def refresh_history", generate_start)
+        generate_source = source[generate_start:generate_end]
+        self.assertLess(
+            generate_source.index("prepare_inputs("),
+            generate_source.index("backend.remote("),
+        )
+        self.assertLess(
+            generate_source.index("stage_inputs("),
+            generate_source.index("backend.remote("),
+        )
+        self.assertIn('type="filepath"', source)
+        self.assertIn("image_mode=None", source)
+        self.assertNotIn("format=None", source)
 
 
 if __name__ == "__main__":

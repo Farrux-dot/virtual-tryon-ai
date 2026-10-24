@@ -84,7 +84,7 @@ def generate_tryon(
     import time
     import traceback
 
-    from PIL import Image, UnidentifiedImageError
+    from PIL import Image
     import torch
 
     from fashn_modal.artifacts import (
@@ -93,7 +93,6 @@ def generate_tryon(
         write_bytes_atomic,
         write_json_atomic,
     )
-    from fashn_modal.config import MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE
     from fashn_modal.core import (
         RequestValidationError,
         ModelAssetError,
@@ -107,37 +106,65 @@ def generate_tryon(
         validate_image_payload,
         validate_test_id,
     )
+    from fashn_modal.preprocessing import (
+        artifact_filenames,
+        build_preprocessing_record,
+        preprocess_image,
+        validate_preprocessing_record,
+    )
 
     config = validate_generation_config(category, photo_type, steps, seed)
     person_payload = validate_image_payload(person_bytes, "Person image")
     garment_payload = validate_image_payload(garment_bytes, "Garment image")
+    person_preprocessed = preprocess_image(person_payload, "Person image")
+    garment_preprocessed = preprocess_image(garment_payload, "Garment image")
     run_id = validate_test_id(test_id) if test_id else new_test_id()
     test_dir = Path(TESTS_DIR) / run_id
     metadata_path = test_dir / "metadata.json"
+    preprocessing_path = test_dir / "preprocessing.json"
 
     def emit(status: str, next_action: str, **details) -> None:
         print(json.dumps(status_event(run_id, status, next_action, **details), sort_keys=True))
 
-    def decode(payload: bytes, label: str):
-        Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
-        try:
-            with Image.open(io.BytesIO(payload)) as candidate:
-                candidate.verify()
-            image = Image.open(io.BytesIO(payload)).convert("RGB")
-            if max(image.size) > MAX_IMAGE_SIDE:
-                raise RequestValidationError(
-                    f"{label} is too large; each side must be at most {MAX_IMAGE_SIDE} pixels."
-                )
-            if image.width * image.height > MAX_IMAGE_PIXELS:
-                raise RequestValidationError(
-                    f"{label} has too many pixels; use a smaller photograph."
-                )
-            return image
-        except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as exc:
-            raise RequestValidationError(f"{label} is not a readable image.") from exc
+    person_image = person_preprocessed.image.convert("RGB")
+    garment_image = garment_preprocessed.image.convert("RGB")
 
-    person_image = decode(person_payload, "Person image")
-    garment_image = decode(garment_payload, "Garment image")
+    if metadata_path.exists():
+        raise RequestValidationError(f"Test {run_id} already has a metadata record.")
+
+    if preprocessing_path.is_file():
+        try:
+            preprocessing_record = json.loads(preprocessing_path.read_text(encoding="utf-8"))
+            validate_preprocessing_record(
+                preprocessing_record,
+                person_preprocessed,
+                garment_preprocessed,
+            )
+        except (KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
+            raise RequestValidationError(
+                "The staged preprocessing record does not match the uploaded images."
+            ) from exc
+    else:
+        person_names = artifact_filenames("person", person_preprocessed)
+        garment_names = artifact_filenames("garment", garment_preprocessed)
+        preprocessing_record = build_preprocessing_record(
+            person_preprocessed,
+            garment_preprocessed,
+        )
+        test_dir.mkdir(parents=True, exist_ok=False)
+        write_bytes_atomic(
+            test_dir / person_names["original"], person_preprocessed.original_bytes
+        )
+        write_bytes_atomic(
+            test_dir / person_names["inference"], person_preprocessed.inference_bytes
+        )
+        write_bytes_atomic(
+            test_dir / garment_names["original"], garment_preprocessed.original_bytes
+        )
+        write_bytes_atomic(
+            test_dir / garment_names["inference"], garment_preprocessed.inference_bytes
+        )
+        write_json_atomic(preprocessing_path, preprocessing_record)
 
     metadata = {
         "test_id": run_id,
@@ -148,11 +175,12 @@ def generate_tryon(
         "gpu_requested": GPU_TYPE,
         "deployment_channel": DEPLOYMENT_CHANNEL,
         "storage_namespace": TEST_STORAGE_NAMESPACE,
+        "preprocessing": preprocessing_record["inputs"],
         "person_size": list(person_image.size),
         "garment_size": list(garment_image.size),
     }
 
-    test_dir.mkdir(parents=True, exist_ok=False)
+    test_dir.mkdir(parents=True, exist_ok=True)
     write_json_atomic(metadata_path, metadata)
     emit("started", "Save validated inputs and initialize the official pipeline")
 
@@ -244,12 +272,24 @@ def generate_tryon(
 
         person_png = person_path.read_bytes()
         garment_png = garment_path.read_bytes()
+        input_artifacts = {
+            path.name: path.read_bytes()
+            for pattern in (
+                "person-original.*",
+                "person-inference.*",
+                "garment-original.*",
+                "garment-inference.*",
+            )
+            for path in test_dir.glob(pattern)
+            if path.is_file()
+        }
         bundle_payload = result_bundle(
             {
                 "person.png": person_png,
                 "garment.png": garment_png,
                 "result.png": output_payload,
                 "comparison.png": comparison_payload,
+                **input_artifacts,
             },
             metadata,
         )

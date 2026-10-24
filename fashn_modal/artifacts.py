@@ -71,7 +71,7 @@ def result_bundle(files: Mapping[str, bytes], metadata: Mapping[str, Any]) -> by
 
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name in sorted(required_images):
+        for name in sorted(files):
             if Path(name).name != name:
                 raise ValueError("Unsafe bundle filename")
             archive.writestr(name, files[name])
