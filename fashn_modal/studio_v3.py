@@ -19,6 +19,8 @@ from fashn_modal.config import (
     MAX_STEPS,
     MIN_STEPS,
     PYTHON_VERSION,
+    RECOVERY_APP_NAME,
+    RECOVERY_FUNCTION_NAME,
     STEP_INCREMENT,
     STUDIO_APP_NAME,
     STUDIO_PACKAGES,
@@ -82,6 +84,13 @@ def web_studio():
         preprocessing_summary,
         read_upload,
     )
+    from fashn_modal.recovery import (
+        RecoveryRecordError,
+        friendly_recovery_error,
+        recovery_status,
+        validate_legacy_test_id,
+        validate_recovery_response,
+    )
 
     username = os.environ.get("FASHN_TEST_USER", "")
     password = os.environ.get("FASHN_TEST_PASSWORD", "")
@@ -91,6 +100,10 @@ def web_studio():
     backend = modal.Function.from_name(BACKEND_APP_NAME, BACKEND_FUNCTION_NAME)
     history_backend = modal.Function.from_name(BACKEND_APP_NAME, HISTORY_FUNCTION_NAME)
     bundle_backend = modal.Function.from_name(BACKEND_APP_NAME, BUNDLE_FUNCTION_NAME)
+    recovery_backend = modal.Function.from_name(
+        RECOVERY_APP_NAME,
+        RECOVERY_FUNCTION_NAME,
+    )
     download_root = Path(tempfile.gettempdir()) / DOWNLOAD_NAMESPACE
     download_root.mkdir(parents=True, exist_ok=True)
 
@@ -241,6 +254,34 @@ def web_studio():
             print(f"Bundle download failed: {safe_error_summary(error)}")
             raise gr.Error("That result bundle could not be loaded.") from error
 
+    def recover_saved_result(test_id: str):
+        """Recover a durable v2 result through the CPU-only recovery service."""
+
+        try:
+            safe_id = validate_legacy_test_id(test_id)
+            response = validate_recovery_response(recovery_backend.remote(safe_id))
+            result_image = Image.open(io.BytesIO(response["result_png"]))
+            result_image.load()
+            result_image = result_image.convert("RGB")
+            download_file = save_download(
+                safe_id,
+                f"{safe_id}-recovered-result.png",
+                response["result_png"],
+            )
+            return (
+                result_image,
+                download_file,
+                response["metadata"],
+                recovery_status(response),
+            )
+        except RequestValidationError as error:
+            raise gr.Error(str(error)) from error
+        except RecoveryRecordError as error:
+            raise gr.Error(str(error)) from error
+        except Exception as error:
+            print(f"Result recovery failed: {safe_error_summary(error)}")
+            raise gr.Error(friendly_recovery_error(error)) from error
+
     with gr.Blocks(title="FASHN Virtual Try-On Testing Studio v3") as demo:
         gr.Markdown("# FASHN Virtual Try-On Testing Studio v3")
         gr.Markdown(
@@ -305,6 +346,21 @@ def web_studio():
                 comparison_download = gr.File(label="Download Comparison")
                 bundle_download = gr.File(label="Download Complete Test Bundle")
 
+            gr.Markdown("## Recover Saved Result")
+            gr.Markdown(
+                "Enter the 32-character test ID from Studio v2. Recovery reads the "
+                "saved result from persistent storage and does not start a GPU generation."
+            )
+            with gr.Row():
+                recovery_test_id = gr.Textbox(
+                    label="Recover Result Test ID",
+                    placeholder="0123456789abcdef0123456789abcdef",
+                )
+                recovery_button = gr.Button("Recover Result")
+            with gr.Row():
+                recovered_download = gr.File(label="Download Recovered Result")
+                recovered_metadata = gr.JSON(label="Recovered Test Metadata")
+
             inputs = [person, garment, category, photo_type, steps, seed]
             validate_button.click(
                 fn=validate_inputs,
@@ -324,6 +380,12 @@ def web_studio():
                 ],
                 queue=False,
                 concurrency_limit=1,
+            )
+            recovery_button.click(
+                fn=recover_saved_result,
+                inputs=recovery_test_id,
+                outputs=[result, recovered_download, recovered_metadata, status],
+                queue=False,
             )
 
         with gr.Tab("Test History"):

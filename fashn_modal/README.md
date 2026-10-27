@@ -13,6 +13,7 @@ working Studio v2 applications.
 | Resource | Studio v2 protected name | Studio v3 canary name |
 |---|---|---|
 | Backend application | `fashn-vton-backend` | `fashn-vton-backend-v3-canary` |
+| Recovery application | None | `fashn-result-recovery-v3-canary` |
 | Studio application | `fashn-testing-studio` | `fashn-testing-studio-v3-canary` |
 | GPU function | `generate_tryon` | `generate_tryon` |
 | Volume | `fashn-vton-storage` | `fashn-vton-storage` |
@@ -85,8 +86,13 @@ that paid build without review.
   and durable test history.
 - `backend.py` defines one L4 GPU inference function plus two CPU-only history
   and bundle functions.
-- `studio_v3.py` defines the authenticated Studio v3 interface and looks up only
-  `fashn-vton-backend-v3-canary`.
+- `recovery.py` validates legacy 32-character hexadecimal IDs and reads only the
+  fixed `result.png` and `metadata.json` files from an allowed record directory.
+- `recovery_backend.py` defines a separate CPU-only recovery application. It has
+  no GPU request, model imports, or generation function.
+- `studio_v3.py` defines the authenticated Studio v3 interface. Generation uses
+  `fashn-vton-backend-v3-canary`; recovery uses only
+  `fashn-result-recovery-v3-canary`.
 
 Each completed test stores the normalized person and garment images, generated
 result, comparison, metadata, and downloadable ZIP in the canary namespace.
@@ -130,14 +136,42 @@ RGB conversion before our validator reads it. Original photographs remain in
 the private Modal Volume and must not be copied into Git. The pinned Gradio
 component behavior still requires a canary runtime check before any v2 rollout.
 
+## Result recovery
+
+The canary Studio has a `Recover Result` control for durable Studio v2 records
+under `/mnt/fashn/studio_tests/<test-id>/`. Recovery accepts only the exact
+lowercase 32-character hexadecimal IDs emitted by Studio v2. It resolves that
+one directory beneath the fixed legacy root and reads only `result.png` and
+`metadata.json`. Symlinked paths, traversal text, arbitrary filenames, empty
+files, oversized files, and non-PNG result payloads are rejected.
+
+The returned metadata is limited to test ID, category, diffusion steps, and
+execution time. A missing or malformed metadata file produces a warning but
+does not hide an otherwise valid result image. A missing record or result image
+stops with a friendly message. Recovery writes no persistent files and never
+calls `generate_tryon`; the downloadable copy is stored only in the canary
+Studio container's temporary download directory.
+
+Authentication remains on the whole Gradio application through the existing
+`fashn-testing-auth` Secret. Restarting the Studio or recovery CPU container
+does not affect recovery because the source image remains in the existing
+`fashn-vton-storage` Volume.
+
+Recovery requires a known test ID. It does not list legacy records, report a
+job's live state, recover a result that was never committed to the Volume, or
+prove that a GPU process completed normally. A future reviewed change should
+add a durable job ledger with queued, started, checkpointed, completed, failed,
+and recovered states plus authenticated history lookup. That mechanism is not
+part of this patch.
+
 ## Local validation
 
 Run these checks from the repository root. They do not contact Modal or use a
 GPU:
 
 ```powershell
-python3.12 -m compileall -q fashn_modal tests/test_fashn_modal_migration.py
-python3.12 -m unittest tests.test_fashn_image_preprocessing tests.test_fashn_modal_migration -v
+python3.12 -m compileall -q fashn_modal tests
+python3.12 -m unittest tests.test_fashn_result_recovery tests.test_fashn_image_preprocessing tests.test_fashn_modal_migration -v
 git diff --check
 ```
 
@@ -202,11 +236,25 @@ Run only after explicit deployment approval:
 ```powershell
 $modal = ".\.venv-modal\Scripts\python.exe"
 
-& $modal -m modal deploy -m fashn_modal.backend --strategy rolling
-& $modal -m modal app info fashn-vton-backend-v3-canary
+& $modal -m modal deploy -m fashn_modal.recovery_backend --strategy rolling
+& $modal -m modal app info fashn-result-recovery-v3-canary
 
 & $modal -m modal deploy -m fashn_modal.studio_v3 --strategy rolling
 & $modal -m modal app info fashn-testing-studio-v3-canary
+```
+
+For the CPU-only recovery canary, stop here. Open the canary Studio URL, sign in
+with the existing authentication credentials, recover a known Studio v2 test
+ID, download the result, and compare the displayed image and metadata with the
+files already stored in the Volume. Do not click `Generate Try-On` during this
+validation. These two deployments do not build or invoke the GPU backend.
+
+The following separate step belongs to the broader Studio v3 generation canary
+and still requires explicit GPU deployment approval:
+
+```powershell
+& $modal -m modal deploy -m fashn_modal.backend --strategy rolling
+& $modal -m modal app info fashn-vton-backend-v3-canary
 ```
 
 Verify that the backend exposes `generate_tryon`, `list_test_history`, and
@@ -220,6 +268,7 @@ Record deployment history before changing a canary:
 
 ```powershell
 & $modal -m modal app history fashn-vton-backend-v3-canary
+& $modal -m modal app history fashn-result-recovery-v3-canary
 & $modal -m modal app history fashn-testing-studio-v3-canary
 ```
 
@@ -230,8 +279,10 @@ stop only the canary applications after preserving logs:
 
 ```powershell
 & $modal -m modal app logs fashn-vton-backend-v3-canary --tail 1000 --timestamps
+& $modal -m modal app logs fashn-result-recovery-v3-canary --tail 1000 --timestamps
 & $modal -m modal app logs fashn-testing-studio-v3-canary --tail 1000 --timestamps
 & $modal -m modal app stop fashn-testing-studio-v3-canary
+& $modal -m modal app stop fashn-result-recovery-v3-canary
 & $modal -m modal app stop fashn-vton-backend-v3-canary
 ```
 

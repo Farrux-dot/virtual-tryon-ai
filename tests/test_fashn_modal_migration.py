@@ -44,6 +44,7 @@ class FashnModalMigrationTests(unittest.TestCase):
         ):
             self.assertIn(requirement, config.GPU_PACKAGES)
         self.assertIn("pillow==11.0.0", config.STUDIO_PACKAGES)
+        self.assertEqual(config.RECOVERY_PACKAGES, ("pillow==11.0.0",))
         requirements = (PACKAGE / "requirements-deploy.txt").read_text(encoding="utf-8")
         self.assertEqual(requirements.strip(), "modal==1.6.2")
 
@@ -75,13 +76,16 @@ class FashnModalMigrationTests(unittest.TestCase):
 
     def test_canary_names_and_storage_are_isolated_from_v2(self):
         self.assertEqual(config.BACKEND_APP_NAME, "fashn-vton-backend-v3-canary")
+        self.assertEqual(config.RECOVERY_APP_NAME, "fashn-result-recovery-v3-canary")
         self.assertEqual(config.STUDIO_APP_NAME, "fashn-testing-studio-v3-canary")
         self.assertNotEqual(config.BACKEND_APP_NAME, "fashn-vton-backend")
+        self.assertNotEqual(config.RECOVERY_APP_NAME, "fashn-vton-backend")
         self.assertNotEqual(config.STUDIO_APP_NAME, "fashn-testing-studio")
         self.assertEqual(config.VOLUME_NAME, "fashn-vton-storage")
         self.assertEqual(config.STUDIO_SECRET_NAME, "fashn-testing-auth")
         self.assertEqual(str(config.TESTS_DIR), "/mnt/fashn/studio_tests_v3_canary")
         self.assertNotEqual(str(config.TESTS_DIR), "/mnt/fashn/studio_tests")
+        self.assertEqual(str(config.LEGACY_TESTS_DIR), "/mnt/fashn/studio_tests")
 
     def test_backend_dictionary_contract_rejects_v2_tuple(self):
         test_id = "test-20261024t000000z-1234567890"
@@ -269,12 +273,17 @@ class FashnModalMigrationTests(unittest.TestCase):
         fake_modal.Secret = SecretFactory
         fake_modal.asgi_app = lambda: (lambda function: function)
 
-        module_names = ("fashn_modal.backend", "fashn_modal.studio_v3")
+        module_names = (
+            "fashn_modal.backend",
+            "fashn_modal.recovery_backend",
+            "fashn_modal.studio_v3",
+        )
         for name in module_names:
             sys.modules.pop(name, None)
         try:
             with patch.dict(sys.modules, {"modal": fake_modal}):
                 backend = importlib.import_module("fashn_modal.backend")
+                recovery_backend = importlib.import_module("fashn_modal.recovery_backend")
                 studio = importlib.import_module("fashn_modal.studio_v3")
             self.assertEqual(backend.gpu_app.name, config.BACKEND_APP_NAME)
             self.assertEqual(backend.volume.name, "fashn-vton-storage")
@@ -283,6 +292,12 @@ class FashnModalMigrationTests(unittest.TestCase):
                 ["generate_tryon", "list_test_history", "get_test_bundle"],
             )
             self.assertEqual(studio.studio_app.name, config.STUDIO_APP_NAME)
+            self.assertEqual(recovery_backend.recovery_app.name, config.RECOVERY_APP_NAME)
+            self.assertEqual(recovery_backend.recovery_volume.name, "fashn-vton-storage")
+            self.assertEqual(
+                recovery_backend.recovery_app.functions,
+                ["recover_result"],
+            )
             self.assertEqual(studio.studio_auth.name, "fashn-testing-auth")
             self.assertEqual(studio.studio_volume.name, "fashn-vton-storage")
             self.assertEqual(studio.studio_app.functions, ["web_studio"])

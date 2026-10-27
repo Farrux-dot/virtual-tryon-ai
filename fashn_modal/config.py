@@ -12,6 +12,9 @@ BACKEND_FUNCTION_NAME = "generate_tryon"
 HISTORY_FUNCTION_NAME = "list_test_history"
 BUNDLE_FUNCTION_NAME = "get_test_bundle"
 
+RECOVERY_APP_NAME = "fashn-result-recovery-v3-canary"
+RECOVERY_FUNCTION_NAME = "recover_result"
+
 STUDIO_APP_NAME = "fashn-testing-studio-v3-canary"
 STUDIO_FUNCTION_NAME = "web_studio"
 STUDIO_SECRET_NAME = "fashn-testing-auth"
@@ -22,6 +25,8 @@ WEIGHTS_DIR = VOLUME_MOUNT / "weights"
 HF_CACHE_DIR = VOLUME_MOUNT / "huggingface-cache"
 TEST_STORAGE_NAMESPACE = "studio_tests_v3_canary"
 TESTS_DIR = VOLUME_MOUNT / TEST_STORAGE_NAMESPACE
+LEGACY_TEST_STORAGE_NAMESPACE = "studio_tests"
+LEGACY_TESTS_DIR = VOLUME_MOUNT / LEGACY_TEST_STORAGE_NAMESPACE
 DOWNLOAD_NAMESPACE = "fashn-studio-v3-canary-downloads"
 REQUIRED_WEIGHT_FILES = (
     "model.safetensors",
@@ -36,6 +41,8 @@ MAX_IMAGE_PIXELS = 40_000_000
 MAX_IMAGE_SIDE = 8_192
 JPEG_QUALITY_STEPS = (95, 92, 88, 85, 80)
 MAX_HISTORY_ROWS = 100
+MAX_RECOVERY_RESULT_BYTES = 50_000_000
+MAX_RECOVERY_METADATA_BYTES = 128_000
 
 ALLOWED_CATEGORIES = ("tops", "bottoms", "one-pieces")
 ALLOWED_PHOTO_TYPES = ("flat-lay", "model")
@@ -74,6 +81,10 @@ STUDIO_PACKAGES = (
     "pillow==11.0.0",
 )
 
+RECOVERY_PACKAGES = (
+    "pillow==11.0.0",
+)
+
 BACKEND_RESPONSE_KEYS = frozenset(
     {
         "test_id",
@@ -81,6 +92,15 @@ BACKEND_RESPONSE_KEYS = frozenset(
         "comparison_png",
         "bundle_zip",
         "metadata",
+    }
+)
+
+RECOVERY_RESPONSE_KEYS = frozenset(
+    {
+        "test_id",
+        "result_png",
+        "metadata",
+        "metadata_warning",
     }
 )
 
