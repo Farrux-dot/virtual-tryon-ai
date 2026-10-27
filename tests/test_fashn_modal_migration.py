@@ -213,6 +213,13 @@ class FashnModalMigrationTests(unittest.TestCase):
             self.assertIn(required, source)
         self.assertNotIn(".deploy(", source)
 
+    def test_canary_deployment_modules_export_modal_cli_app_aliases(self):
+        recovery_source = (PACKAGE / "recovery_backend.py").read_text(encoding="utf-8")
+        studio_source = (PACKAGE / "studio_v3.py").read_text(encoding="utf-8")
+
+        self.assertIn("app = recovery_app", recovery_source)
+        self.assertIn("app = studio_app", studio_source)
+
     def test_modal_definitions_import_with_canary_names_without_remote_calls(self):
         class FakeImage:
             def __init__(self, operation, *values, **options):
@@ -293,6 +300,10 @@ class FashnModalMigrationTests(unittest.TestCase):
             )
             self.assertEqual(studio.studio_app.name, config.STUDIO_APP_NAME)
             self.assertEqual(recovery_backend.recovery_app.name, config.RECOVERY_APP_NAME)
+            self.assertIs(recovery_backend.app, recovery_backend.recovery_app)
+            self.assertIs(studio.app, studio.studio_app)
+            self.assertNotEqual(recovery_backend.app.name, "fashn-vton-backend")
+            self.assertNotEqual(studio.app.name, "fashn-testing-studio")
             self.assertEqual(recovery_backend.recovery_volume.name, "fashn-vton-storage")
             self.assertEqual(
                 recovery_backend.recovery_app.functions,

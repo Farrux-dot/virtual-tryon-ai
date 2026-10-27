@@ -233,6 +233,9 @@ Do not invoke `generate_tryon` during this check.
 
 Run only after explicit deployment approval:
 
+Both deployment modules export their canary `Modal.App` object through the
+module-level `app` attribute required by `modal deploy -m`.
+
 ```powershell
 $modal = ".\.venv-modal\Scripts\python.exe"
 

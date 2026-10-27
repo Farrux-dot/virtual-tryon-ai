@@ -37,6 +37,7 @@ studio_image = (
     .add_local_python_source("fashn_modal")
 )
 studio_app = modal.App(STUDIO_APP_NAME)
+app = studio_app
 studio_auth = modal.Secret.from_name(STUDIO_SECRET_NAME)
 studio_volume = modal.Volume.from_name(VOLUME_NAME)
 

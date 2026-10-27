@@ -20,6 +20,7 @@ recovery_image = (
     .add_local_python_source("fashn_modal")
 )
 recovery_app = modal.App(RECOVERY_APP_NAME)
+app = recovery_app
 recovery_volume = modal.Volume.from_name(VOLUME_NAME)
 
 
