@@ -195,6 +195,28 @@ current v2 deployment version before deploying, use Modal's rolling strategy,
 and keep the recorded version available for rollback. This task does not modify
 or deploy Studio v2.
 
+## Studio v2 authentication reliability patch
+
+`studio_v2_auth_patch.py` is an isolated, undeployed replacement definition for
+the existing `fashn-testing-studio` web function. It preserves Gradio 5.50.0,
+the existing Secret, the six generation inputs, the tuple backend response, and
+the `fashn-vton-backend/generate_tryon` lookup. The runtime mitigation keeps
+exactly one CPU Studio container warm with `min_containers=1`,
+`max_containers=1`, and a 1,200-second scaledown window. This prevents ordinary
+idle scale-to-zero from discarding Gradio's process-local login tokens.
+
+The patch does not make Gradio sessions persistent. A crash, platform
+replacement, or redeployment still creates a new Gradio cookie identifier and
+an empty token map. After such an event, refresh the browser and sign in again.
+The login page and Studio both explain that action. A stateless signed session
+or external identity provider would survive replacements, but that is a larger
+authentication redesign and is not included.
+
+Keeping one CPU container warm increases ongoing Modal usage. Do not deploy the
+patch until that cost and the current Studio v2 rollback version have been
+reviewed. Local imports and tests do not deploy the application or call the GPU
+backend.
+
 ## Isolated Windows Modal CLI
 
 Python 3.12 is required. The environment contains the Modal client and its CLI
