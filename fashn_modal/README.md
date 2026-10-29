@@ -149,13 +149,19 @@ The returned metadata is limited to test ID, category, diffusion steps, and
 execution time. A missing or malformed metadata file produces a warning but
 does not hide an otherwise valid result image. A missing record or result image
 stops with a friendly message. Recovery writes no persistent files and never
-calls `generate_tryon`; the downloadable copy is stored only in the canary
-Studio container's temporary download directory.
+calls `generate_tryon`. The original PNG bytes are atomically copied, without
+recompression, into a controlled directory owned by the authenticated canary
+Studio container. Gradio's cache is explicitly placed under that same
+directory, and the mount allows only that directory for local file serving.
 
 Authentication remains on the whole Gradio application through the existing
-`fashn-testing-auth` Secret. Restarting the Studio or recovery CPU container
-does not affect recovery because the source image remains in the existing
-`fashn-vton-storage` Volume.
+`fashn-testing-auth` Secret. The Studio web container stays available for ten
+minutes after activity so its process-local Gradio login token and download
+cache remain valid long enough for the browser request. A link is still
+intentionally ephemeral: after a Studio container restart, sign in and click
+`Recover Result` again. This recreates an identical local copy from the durable
+source in `fashn-vton-storage` without running inference. The recovery service
+continues to read the shared Volume without modifying it.
 
 Recovery requires a known test ID. It does not list legacy records, report a
 job's live state, recover a result that was never committed to the Volume, or
@@ -248,9 +254,12 @@ $modal = ".\.venv-modal\Scripts\python.exe"
 
 For the CPU-only recovery canary, stop here. Open the canary Studio URL, sign in
 with the existing authentication credentials, recover a known Studio v2 test
-ID, download the result, and compare the displayed image and metadata with the
-files already stored in the Volume. Do not click `Generate Try-On` during this
-validation. These two deployments do not build or invoke the GPU backend.
+ID, and download the result within ten minutes. Confirm the browser download
+finishes, then compare its SHA256 with the digest shown in the Studio status.
+Wait more than ten minutes or allow the container to restart, sign in again,
+click `Recover Result`, and confirm a fresh link works with the same SHA256.
+Do not click `Generate Try-On` during this validation. These two deployments do
+not build or invoke the GPU backend.
 
 The following separate step belongs to the broader Studio v3 generation canary
 and still requires explicit GPU deployment approval:

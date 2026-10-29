@@ -16,13 +16,17 @@ from fashn_modal.config import (
     BUNDLE_FUNCTION_NAME,
     DOWNLOAD_NAMESPACE,
     HISTORY_FUNCTION_NAME,
+    MAX_RECOVERY_RESULT_BYTES,
     MAX_STEPS,
     MIN_STEPS,
     PYTHON_VERSION,
     RECOVERY_APP_NAME,
+    RECOVERY_DOWNLOAD_SUBDIRECTORY,
+    RECOVERY_DOWNLOAD_TTL_SECONDS,
     RECOVERY_FUNCTION_NAME,
     STEP_INCREMENT,
     STUDIO_APP_NAME,
+    STUDIO_DOWNLOAD_WINDOW_SECONDS,
     STUDIO_PACKAGES,
     STUDIO_SECRET_NAME,
     TESTS_DIR,
@@ -51,6 +55,7 @@ studio_volume = modal.Volume.from_name(VOLUME_NAME)
     timeout=600,
     max_containers=1,
     min_containers=0,
+    scaledown_window=STUDIO_DOWNLOAD_WINDOW_SECONDS,
 )
 @modal.asgi_app()
 def web_studio():
@@ -59,6 +64,13 @@ def web_studio():
     import os
     from pathlib import Path
     import tempfile
+
+    download_root = Path(tempfile.gettempdir()) / DOWNLOAD_NAMESPACE
+    recovery_download_root = download_root / RECOVERY_DOWNLOAD_SUBDIRECTORY
+    gradio_cache_root = download_root / "gradio-cache"
+    recovery_download_root.mkdir(parents=True, exist_ok=True)
+    gradio_cache_root.mkdir(parents=True, exist_ok=True)
+    os.environ["GRADIO_TEMP_DIR"] = str(gradio_cache_root)
 
     from fastapi import FastAPI
     import gradio as gr
@@ -78,6 +90,11 @@ def web_studio():
         validate_generation_config,
         validate_backend_response,
         validate_test_id,
+    )
+    from fashn_modal.download_staging import (
+        DownloadStagingError,
+        cleanup_expired_recovery_downloads,
+        stage_recovery_download,
     )
     from fashn_modal.preprocessing import (
         artifact_filenames,
@@ -105,7 +122,6 @@ def web_studio():
         RECOVERY_APP_NAME,
         RECOVERY_FUNCTION_NAME,
     )
-    download_root = Path(tempfile.gettempdir()) / DOWNLOAD_NAMESPACE
     download_root.mkdir(parents=True, exist_ok=True)
 
     def prepare_inputs(person_upload, garment_upload, category, photo_type, steps, seed):
@@ -264,20 +280,30 @@ def web_studio():
             result_image = Image.open(io.BytesIO(response["result_png"]))
             result_image.load()
             result_image = result_image.convert("RGB")
-            download_file = save_download(
+            cleanup_expired_recovery_downloads(
+                recovery_download_root,
+                max_age_seconds=RECOVERY_DOWNLOAD_TTL_SECONDS,
+            )
+            staged_download = stage_recovery_download(
+                recovery_download_root,
                 safe_id,
-                f"{safe_id}-recovered-result.png",
                 response["result_png"],
+                max_bytes=MAX_RECOVERY_RESULT_BYTES,
             )
             return (
                 result_image,
-                download_file,
+                str(staged_download.path),
                 response["metadata"],
-                recovery_status(response),
+                recovery_status(response)
+                + f" Download SHA256: {staged_download.sha256}."
+                + " Download promptly; if the link expires, sign in and click "
+                "Recover Result again. This never reruns inference.",
             )
         except RequestValidationError as error:
             raise gr.Error(str(error)) from error
         except RecoveryRecordError as error:
+            raise gr.Error(str(error)) from error
+        except DownloadStagingError as error:
             raise gr.Error(str(error)) from error
         except Exception as error:
             print(f"Result recovery failed: {safe_error_summary(error)}")
@@ -432,6 +458,7 @@ def web_studio():
         show_api=False,
         show_error=False,
         max_file_size="10mb",
+        allowed_paths=[str(download_root.resolve())],
     )
 
 

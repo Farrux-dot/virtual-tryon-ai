@@ -7,6 +7,7 @@ import base64
 import hashlib
 import importlib
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -14,7 +15,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-from fashn_modal import config, core, recovery
+from fashn_modal import config, core, download_staging, recovery
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -202,6 +203,127 @@ class FashnResultRecoveryTests(unittest.TestCase):
         with self.assertRaises(core.BackendContractError):
             recovery.validate_recovery_response({**valid, "path": "/mnt/fashn/secret"})
 
+    def test_recovered_png_bytes_are_staged_unchanged_with_sha256(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "recovery"
+            staged = download_staging.stage_recovery_download(
+                root,
+                TEST_ID,
+                PNG,
+                max_bytes=config.MAX_RECOVERY_RESULT_BYTES,
+            )
+            validated = download_staging.validate_staged_recovery_download(
+                root,
+                staged.path,
+                hashlib.sha256(PNG).hexdigest(),
+            )
+
+            self.assertEqual(staged.path.read_bytes(), PNG)
+            self.assertEqual(staged.sha256, hashlib.sha256(PNG).hexdigest())
+            self.assertEqual(validated, staged)
+            self.assertEqual(staged.path.parent.parent, root.resolve())
+            self.assertEqual(
+                staged.path.name,
+                f"{TEST_ID}-recovered-result.png",
+            )
+
+    def test_recovery_download_staging_rejects_invalid_ids_and_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "recovery"
+            for value in ("../" + TEST_ID, TEST_ID.upper(), "g" * 32, TEST_ID[:-1]):
+                with self.subTest(value=value):
+                    with self.assertRaises(download_staging.DownloadStagingError):
+                        download_staging.stage_recovery_download(
+                            root,
+                            value,
+                            PNG,
+                            max_bytes=config.MAX_RECOVERY_RESULT_BYTES,
+                        )
+            self.assertFalse(root.exists())
+
+            with self.assertRaisesRegex(
+                download_staging.DownloadStagingError,
+                "not a PNG",
+            ):
+                download_staging.stage_recovery_download(
+                    root,
+                    TEST_ID,
+                    b"not-an-image",
+                    max_bytes=config.MAX_RECOVERY_RESULT_BYTES,
+                )
+
+            staged = download_staging.stage_recovery_download(
+                root,
+                TEST_ID,
+                PNG,
+                max_bytes=config.MAX_RECOVERY_RESULT_BYTES,
+            )
+            outside = Path(directory) / staged.path.name
+            outside.write_bytes(PNG)
+            with self.assertRaisesRegex(
+                download_staging.DownloadStagingError,
+                "not allowed",
+            ):
+                download_staging.validate_staged_recovery_download(
+                    root,
+                    outside,
+                    hashlib.sha256(PNG).hexdigest(),
+                )
+
+    def test_expired_download_cleanup_is_scoped_and_friendly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "recovery"
+            staged = download_staging.stage_recovery_download(
+                root,
+                TEST_ID,
+                PNG,
+                max_bytes=config.MAX_RECOVERY_RESULT_BYTES,
+            )
+            unrelated = root / "do-not-delete.txt"
+            unrelated.write_text("keep", encoding="utf-8")
+            expired_at = 1_000.0
+            staged.path.touch()
+            os.utime(staged.path, (expired_at, expired_at))
+            removed = download_staging.cleanup_expired_recovery_downloads(
+                root,
+                max_age_seconds=60,
+                now=expired_at + 61,
+            )
+
+            self.assertEqual(removed, 1)
+            self.assertFalse(staged.path.exists())
+            self.assertTrue(unrelated.exists())
+            with self.assertRaisesRegex(
+                download_staging.DownloadStagingError,
+                "expired",
+            ):
+                download_staging.validate_staged_recovery_download(
+                    root,
+                    staged.path,
+                    staged.sha256,
+                )
+
+    def test_container_restart_requires_restage_but_preserves_png_integrity(self):
+        with tempfile.TemporaryDirectory() as first_directory:
+            first = download_staging.stage_recovery_download(
+                Path(first_directory) / "recovery",
+                TEST_ID,
+                PNG,
+                max_bytes=config.MAX_RECOVERY_RESULT_BYTES,
+            )
+            first_digest = first.sha256
+
+        self.assertFalse(first.path.exists())
+        with tempfile.TemporaryDirectory() as second_directory:
+            second = download_staging.stage_recovery_download(
+                Path(second_directory) / "recovery",
+                TEST_ID,
+                PNG,
+                max_bytes=config.MAX_RECOVERY_RESULT_BYTES,
+            )
+            self.assertEqual(second.sha256, first_digest)
+            self.assertEqual(second.path.read_bytes(), PNG)
+
     def test_remote_errors_receive_friendly_messages(self):
         self.assertEqual(
             recovery.friendly_recovery_error(
@@ -298,6 +420,19 @@ class FashnResultRecoveryTests(unittest.TestCase):
         self.assertIn("Download Recovered Result", source)
         self.assertIn("Recovered Test Metadata", source)
         self.assertIn("auth=(username, password)", source)
+        self.assertIn("allowed_paths=[str(download_root.resolve())]", source)
+        self.assertIn('os.environ["GRADIO_TEMP_DIR"]', source)
+        self.assertIn("scaledown_window=STUDIO_DOWNLOAD_WINDOW_SECONDS", source)
+        self.assertIn("stage_recovery_download(", segment)
+        self.assertIn("staged_download.sha256", segment)
+        self.assertLess(
+            source.index('os.environ["GRADIO_TEMP_DIR"]'),
+            source.index("import gradio as gr"),
+        )
+        self.assertNotIn("auth=None", source)
+        self.assertNotIn("auth=False", source)
+        self.assertNotIn("@api.get", source)
+        self.assertNotIn("@api.post", source)
 
 
 if __name__ == "__main__":
