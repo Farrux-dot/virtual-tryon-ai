@@ -219,6 +219,91 @@ and fresh login after shutdown. Do not deploy the patch until the current
 Studio v2 rollback version has been recorded. Local imports and tests do not
 deploy the application or call the GPU backend.
 
+## Studio v2 asynchronous generation patch (local preparation only)
+
+`async_jobs.py`, `backend_v2_async_patch.py`, and
+`studio_v2_async_patch.py` prepare a reviewed replacement for the synchronous
+Studio v2 request path. They have not been deployed. The Studio validates and
+preprocesses both uploads, reserves a 32-character job ID, writes the original
+and inference-ready inputs under the separate `studio_jobs_v2_async`
+namespace, commits that record, and only then calls Modal `spawn` once. The
+browser receives the job ID without waiting for L4 scheduling.
+
+The stable duplicate key hashes the exact original and inference-ready input
+digests, all generation settings, and the async contract version. Repeating the
+same request returns the existing job; it never creates a second GPU call
+automatically. Status refresh first checks `studio_tests/<job_id>` on the
+persistent Volume, then performs a non-blocking Function Call result check.
+Only a persistent backend checkpoint can prove `Running`. An unfinished Modal
+call remains `Pending`. Unknown or expired call IDs are marked stale without
+guessing a terminal state or resubmitting.
+
+The backend keeps the original six arguments and tuple response. Its only
+contract addition is an optional seventh `test_id`, required so the CPU Studio
+knows the future result path before an L4 begins. The L4, model revision,
+weights location, categories, photo types, diffusion settings, and official
+pipeline invocation are unchanged. The backend writes `running`, `completed`,
+or `failed` metadata into the existing `studio_tests` namespace and commits
+the result before returning.
+
+Cancellation targets only the saved Function Call ID with
+`cancel(terminate_containers=False)`. A successful cancellation request does
+not immediately change the job to `Cancelled`; a later refresh must observe
+Modal's cancellation result. `NotFoundError`, expired output, and cancellation
+errors remain visible reconciliation conditions and never clear the queue.
+Completed images are recovered from the existing Volume and copied byte for
+byte into the authenticated Studio container's allowed download directory.
+
+Run the local checks without contacting Modal:
+
+```powershell
+python3.12 -m compileall -q fashn_modal tests\test_fashn_async_workflow.py
+python3.12 -m unittest tests.test_fashn_async_workflow -v
+python3.12 -m unittest discover -s tests -p "test_fashn_*.py" -v
+git diff --check
+```
+
+### Future controlled deployment and rollback
+
+Deployment is not authorized by this preparation. Before a later deployment,
+verify the workspace, reconcile every Pending or Running call, record both
+current versions, and confirm the exact names below. Deploy the backend first
+because the asynchronous Studio sends the optional job ID; deploy the Studio
+only after the backend definition is verified.
+
+```powershell
+$env:PYTHONUTF8 = "1"
+$modal = ".\.venv-modal\Scripts\python.exe"
+
+& $modal -m modal token info
+& $modal -m modal app info fashn-vton-backend
+& $modal -m modal app info fashn-testing-studio
+& $modal -m modal app history fashn-vton-backend --json
+& $modal -m modal app history fashn-testing-studio --json
+
+& $modal -m modal deploy -m fashn_modal.backend_v2_async_patch --strategy rolling
+& $modal -m modal app info fashn-vton-backend
+
+& $modal -m modal deploy -m fashn_modal.studio_v2_async_patch --strategy rolling
+& $modal -m modal app info fashn-testing-studio
+```
+
+For rollback, use the exact versions recorded before deployment. Roll back the
+Studio first so it stops sending the optional job ID, then roll back the
+backend. Do not stop either application and do not modify the shared Volume.
+
+```powershell
+& $modal -m modal app rollback fashn-testing-studio <RECORDED_STUDIO_VERSION> --strategy rolling
+& $modal -m modal app rollback fashn-vton-backend <RECORDED_BACKEND_VERSION> --strategy rolling
+```
+
+The first approved end-to-end validation should use one consented, non-private
+sample and the lowest normal setting of 10 steps. Confirm that Submit returns a
+job ID promptly, repeated Submit reuses it, Pending survives a Studio restart,
+Running appears only after the backend checkpoint, recovery downloads the same
+PNG SHA256, and cancellation is not used unless separately approved. Restore
+the backend autoscaler to its recorded cost-control settings after validation.
+
 ## Isolated Windows Modal CLI
 
 Python 3.12 is required. The environment contains the Modal client and its CLI
