@@ -1,10 +1,10 @@
 """Reviewed Studio v2 authentication reliability patch.
 
 This module is intentionally not deployed by local tests. It preserves the
-existing Studio v2 interface and backend contract while keeping its one CPU web
-container warm so Gradio's process-local login state is not discarded during
-ordinary idle periods. A real container replacement still requires a browser
-refresh and a new login.
+existing Studio v2 interface and backend contract while allowing its CPU web
+container to shut down after twenty minutes of inactivity. When a shutdown or
+other replacement discards Gradio's process-local login state, the browser must
+refresh and sign in again before generating.
 """
 
 from __future__ import annotations

@@ -69,13 +69,26 @@ class StudioV2AuthenticationTests(unittest.TestCase):
         self.assertEqual(mocked_generation_callback(), "validated")
         self.assertEqual(backend_calls, ["mock only"])
 
-    def test_container_restart_expires_old_session_and_allows_reauthentication(self):
+    def test_expired_session_requires_fresh_login_before_backend_access(self):
         original = MockProcessLocalGradioAuth()
         old_cookie = original.login("tester", "correct-password")
         replacement = MockProcessLocalGradioAuth()
+        backend_calls = []
+
+        def protected_callback(process, cookie):
+            if not process.authorized(*cookie):
+                raise PermissionError("Not authenticated")
+            backend_calls.append("mock only")
+
         self.assertFalse(replacement.authorized(*old_cookie))
+        with self.assertRaises(PermissionError):
+            protected_callback(replacement, old_cookie)
+        self.assertEqual(backend_calls, [])
+
         new_cookie = replacement.login("tester", "correct-password")
         self.assertTrue(replacement.authorized(*new_cookie))
+        protected_callback(replacement, new_cookie)
+        self.assertEqual(backend_calls, ["mock only"])
 
     def test_unauthorized_callback_is_blocked_before_backend(self):
         process = MockProcessLocalGradioAuth()
@@ -90,10 +103,11 @@ class StudioV2AuthenticationTests(unittest.TestCase):
             protected_callback("stale-cookie", "stale-token")
         self.assertEqual(backend_calls, [])
 
-    def test_session_policy_prevents_ordinary_idle_scale_to_zero(self):
-        self.assertEqual(SESSION_POLICY.min_containers, 1)
+    def test_session_policy_allows_cost_efficient_idle_shutdown(self):
+        self.assertEqual(SESSION_POLICY.min_containers, 0)
         self.assertEqual(SESSION_POLICY.max_containers, 1)
         self.assertEqual(SESSION_POLICY.scaledown_window_seconds, 1_200)
+        self.assertIn("shut down after inactivity", REAUTHENTICATION_MESSAGE)
         self.assertIn("refresh the page and sign in again", REAUTHENTICATION_MESSAGE)
 
     def test_patch_preserves_v2_names_interface_and_backend_contract(self):
@@ -102,7 +116,12 @@ class StudioV2AuthenticationTests(unittest.TestCase):
         self.assertIn('STUDIO_V2_APP_NAME = "fashn-testing-studio"', source)
         self.assertIn('STUDIO_V2_BACKEND_APP_NAME = "fashn-vton-backend"', source)
         self.assertIn('STUDIO_V2_BACKEND_FUNCTION_NAME = "generate_tryon"', source)
+        self.assertIn('STUDIO_V2_SECRET_NAME = "fashn-testing-auth"', source)
         self.assertIn("output_bytes, metadata = backend.remote(", source)
+        self.assertIn("inputs=[person, garment, category, photo_type, steps, seed]", source)
+        self.assertIn("metadata['test_id']", source)
+        self.assertIn("metadata['duration_seconds']", source)
+        self.assertIn("metadata['steps']", source)
         self.assertIn("auth=authenticate", source)
         self.assertIn("auth_message=REAUTHENTICATION_MESSAGE", source)
         self.assertIn("queue=False", source)
@@ -157,7 +176,7 @@ class StudioV2AuthenticationTests(unittest.TestCase):
                 module = importlib.import_module(module_name)
             self.assertEqual(module.app.name, "fashn-testing-studio")
             self.assertEqual(module.studio_auth.name, "fashn-testing-auth")
-            self.assertEqual(module.studio_app.options["min_containers"], 1)
+            self.assertEqual(module.studio_app.options["min_containers"], 0)
             self.assertEqual(module.studio_app.options["max_containers"], 1)
             self.assertEqual(module.studio_app.options["scaledown_window"], 1_200)
             self.assertNotIn("gpu", module.studio_app.options)

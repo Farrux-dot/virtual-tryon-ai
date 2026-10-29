@@ -7,16 +7,17 @@ import hmac
 
 
 REAUTHENTICATION_MESSAGE = (
-    "If this Studio was restarted, refresh the page and sign in again before "
-    "generating. An expired login is rejected before the GPU backend is called."
+    "If this Studio shut down after inactivity or was restarted, refresh the "
+    "page and sign in again before generating. An expired login is rejected "
+    "before the GPU backend is called."
 )
 
 
 @dataclass(frozen=True)
 class StudioV2SessionPolicy:
-    """Container policy that prevents ordinary idle scale-to-zero replacements."""
+    """Cost-efficient policy that permits idle shutdown after twenty minutes."""
 
-    min_containers: int = 1
+    min_containers: int = 0
     max_containers: int = 1
     scaledown_window_seconds: int = 1_200
 
