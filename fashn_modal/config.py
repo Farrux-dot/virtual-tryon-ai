@@ -71,9 +71,9 @@ GPU_PACKAGES = (
     f"onnxruntime-gpu=={ONNXRUNTIME_BUILD_VERSION}",
     "opencv-python==5.0.0.93",
     "safetensors==0.4.5",
-    "huggingface_hub==0.26.2",
+    "huggingface_hub==0.34.4",
     "pillow==11.0.0",
-    "numpy==1.26.4",
+    "numpy==2.1.2",
     "matplotlib==3.9.2",
     "tqdm==4.66.6",
 )

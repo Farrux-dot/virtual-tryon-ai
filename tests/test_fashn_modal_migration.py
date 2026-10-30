@@ -12,6 +12,9 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+from pip._vendor.packaging.requirements import Requirement
+from pip._vendor.packaging.version import Version
+
 from fashn_modal import artifacts, config, core
 
 
@@ -36,9 +39,9 @@ class FashnModalMigrationTests(unittest.TestCase):
         self.assertIn("gradio==5.50.0", config.STUDIO_PACKAGES)
         for requirement in (
             "safetensors==0.4.5",
-            "huggingface_hub==0.26.2",
+            "huggingface_hub==0.34.4",
             "pillow==11.0.0",
-            "numpy==1.26.4",
+            "numpy==2.1.2",
             "matplotlib==3.9.2",
             "tqdm==4.66.6",
         ):
@@ -48,7 +51,44 @@ class FashnModalMigrationTests(unittest.TestCase):
         requirements = (PACKAGE / "requirements-deploy.txt").read_text(encoding="utf-8")
         self.assertEqual(requirements.strip(), "modal==1.6.2")
 
-    def test_reused_dependency_pins_match_prepared_fashn_lock(self):
+    def test_modal_dependency_pins_match_successful_l4_notebook(self):
+        self.assertIn("opencv-python==5.0.0.93", config.GPU_PACKAGES)
+        self.assertIn("numpy==2.1.2", config.GPU_PACKAGES)
+        self.assertIn("transformers==4.56.0", config.GPU_PACKAGES)
+        self.assertIn("huggingface_hub==0.34.4", config.GPU_PACKAGES)
+
+    def test_corrected_pins_satisfy_confirmed_upstream_constraints(self):
+        pins = {
+            requirement.name.lower().replace("-", "_"): Version(
+                next(iter(requirement.specifier)).version
+            )
+            for value in config.GPU_PACKAGES
+            if (requirement := Requirement(value)).specifier
+        }
+        pins["torch"] = Version(config.TORCH_VERSION)
+
+        constraints = (
+            # opencv-python 5.0.0.93 metadata for Python >= 3.9.
+            "numpy>=2",
+            # transformers 4.56.0 core metadata.
+            "huggingface-hub>=0.34.0,<1.0",
+            "numpy>=1.17",
+            "safetensors>=0.4.3",
+            "tqdm>=4.27",
+            # fashn-human-parser 0.1.1 core metadata.
+            "numpy>=1.20",
+            "opencv-python>=4.8",
+            "pillow>=9.0",
+            "torch>=2.2",
+            "transformers>=4.30",
+        )
+        for value in constraints:
+            requirement = Requirement(value)
+            name = requirement.name.lower().replace("-", "_")
+            with self.subTest(requirement=value):
+                self.assertIn(pins[name], requirement.specifier)
+
+    def test_other_reused_dependency_pins_match_prepared_fashn_lock(self):
         def versions(requirements):
             parsed = {}
             for requirement in requirements:
@@ -66,9 +106,7 @@ class FashnModalMigrationTests(unittest.TestCase):
         )
         for name in (
             "safetensors",
-            "huggingface_hub",
             "pillow",
-            "numpy",
             "matplotlib",
             "tqdm",
         ):

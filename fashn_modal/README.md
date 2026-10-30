@@ -51,28 +51,38 @@ or alter the local backup.
 
 The image preserves the notebook's Python 3.12, PyTorch 2.8.0,
 TorchVision 0.23.0, CUDA 12.8 wheel channel, Transformers 4.56.0,
-FASHN Human Parser 0.1.1, ONNX 1.19.1, OpenCV 5.0.0.93, and two-stage ONNX
-Runtime installation. Dependencies are first resolved with ONNX Runtime GPU
-1.31.0, then the runtime wheel is replaced with 1.26.0 using `--no-deps`.
+FASHN Human Parser 0.1.1, ONNX 1.19.1, OpenCV 5.0.0.93, NumPy 2.1.2,
+Hugging Face Hub 0.34.4, and two-stage ONNX Runtime installation. Dependencies
+are first resolved with ONNX Runtime GPU 1.31.0, then the runtime wheel is
+replaced with 1.26.0 using `--no-deps`.
 
-Previously unconstrained direct packages now reuse exact versions from the
-repository's prepared FASHN RunPod runtime:
+Previously unconstrained direct packages reuse exact versions from the
+repository's prepared FASHN RunPod runtime where they remain compatible with
+the successful Modal environment. NumPy and Hugging Face Hub are deliberate
+exceptions. The working notebook recorded NumPy 2.1.2, and OpenCV 5.0.0.93
+requires NumPy 2 or newer on Python 3.12. It also recorded Hugging Face Hub
+0.34.4, which satisfies Transformers 4.56.0's `>=0.34.0,<1.0` requirement.
+Copying the RunPod NumPy 1.26.4 and Hugging Face Hub 0.26.2 pins into the Modal
+image made the prepared dependency set inconsistent with the validated Modal
+environment.
 
 | Package | Pinned version | Evidence status |
 |---|---:|---|
 | Safetensors | 0.4.5 | Recorded in `runpod/fashn_vton/requirements.runtime.txt` |
-| Hugging Face Hub | 0.26.2 | Recorded in the RunPod runtime lock |
+| Hugging Face Hub | 0.34.4 | Recorded in the successful Modal notebook environment; required by Transformers 4.56.0 |
 | Pillow | 11.0.0 | Recorded in the RunPod runtime lock |
-| NumPy | 1.26.4 | Recorded in the RunPod runtime lock |
+| NumPy | 2.1.2 | Recorded in the successful Modal notebook environment; required by OpenCV 5.0.0.93 |
 | Matplotlib | 3.9.2 | Recorded in the RunPod runtime lock |
 | tqdm | 4.66.6 | Recorded in the RunPod runtime lock |
 
-These versions are verified repository selections, not a claim that this exact
-combination has already completed a fresh Modal image build with PyTorch 2.8.0.
-Modal's resolved transitive dependency set also remains unpinned. The first
-approved canary build must run `pip check`, record `pip freeze --all`, and stop
-on any resolver, native-library, or import error. Do not adjust versions during
-that paid build without review.
+The corrected direct dependency constraints pass the Python 3.12 metadata
+checks and CPU-only regression tests. A real pip dry-run accepted the corrected
+constraints and began downloading selected Linux wheels, but the local network
+timed out before pip could return a final success code. The set has not yet
+completed a fresh Modal image build, and Modal's resolved transitive dependency
+set remains unpinned. The first approved canary build must run `pip check`,
+record `pip freeze --all`, and stop on any resolver, native-library, or import
+error. Do not adjust versions during that paid build without review.
 
 ## Modules
 
