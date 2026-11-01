@@ -21,6 +21,7 @@ from fashn_modal.studio_v2_session import (
     REAUTHENTICATION_MESSAGE,
     SESSION_POLICY,
 )
+from fashn_modal.performance import PERFORMANCE_HISTORY_NAMESPACE
 
 
 STUDIO_APP_NAME = "fashn-testing-studio"
@@ -58,6 +59,7 @@ def web_studio():
     import io
     import os
     from pathlib import Path
+    import time
 
     from fastapi import FastAPI
     import gradio as gr
@@ -81,6 +83,14 @@ def web_studio():
         stage_recovery_download,
     )
     from fashn_modal.preprocessing import read_upload
+    from fashn_modal.performance import (
+        PerformanceHistoryStore,
+        PerformanceRecordError,
+        alternative_execution_text,
+        build_performance_snapshot,
+        parse_delay_thresholds,
+        performance_status_text,
+    )
     from fashn_modal.recovery import (
         RecoveryRecordError,
         load_legacy_result,
@@ -95,7 +105,11 @@ def web_studio():
     backend = modal.Function.from_name(BACKEND_APP_NAME, BACKEND_FUNCTION_NAME)
     job_root = Path(VOLUME_MOUNT) / ASYNC_JOB_NAMESPACE
     legacy_root = Path(VOLUME_MOUNT) / LEGACY_RESULT_NAMESPACE
+    performance_root = Path(VOLUME_MOUNT) / PERFORMANCE_HISTORY_NAMESPACE
     download_root = Path(DOWNLOAD_ROOT)
+    delay_thresholds = parse_delay_thresholds(
+        os.environ.get("FASHN_DELAY_WARNING_MINUTES", "2,5,15")
+    )
 
     class ModalGateway:
         def spawn(self, *args):
@@ -139,6 +153,24 @@ def web_studio():
     def commit_record() -> None:
         volume.commit()
 
+    def performance_outputs(
+        record: dict,
+        *,
+        source: str,
+        recovery_duration_seconds: float | None = None,
+    ) -> tuple[str, str]:
+        snapshot = build_performance_snapshot(
+            record,
+            recovery_duration_seconds=recovery_duration_seconds,
+            thresholds=delay_thresholds,
+        )
+        try:
+            PerformanceHistoryStore(performance_root).record(snapshot, source=source)
+        except (OSError, PerformanceRecordError) as error:
+            # Monitoring must not hide an otherwise valid submission or recovery.
+            print("Performance history write failed:", type(error).__name__)
+        return performance_status_text(snapshot), alternative_execution_text(snapshot)
+
     def submit_job(person_upload, garment_upload, category, photo_type, steps, seed):
         try:
             # Validation is intentionally complete before ``spawn`` can run.
@@ -155,7 +187,16 @@ def web_studio():
             commit_record()
             record = submission.record
             prefix = "SUBMITTED" if submission.created else "EXISTING JOB REUSED"
-            return record["job_id"], f"{prefix}. {status_text(record)}", None, None
+            performance, alternatives = performance_outputs(record, source="submit")
+            commit_record()
+            return (
+                record["job_id"],
+                f"{prefix}. {status_text(record)}",
+                None,
+                None,
+                performance,
+                alternatives,
+            )
         except RequestValidationError as error:
             raise gr.Error(str(error)) from error
         except Exception as error:
@@ -167,7 +208,8 @@ def web_studio():
 
     def _recover(record: dict):
         if record.get("state") != "Completed":
-            return None, None, status_text(record)
+            return None, None, None
+        recovery_started = time.perf_counter()
         recovered = load_legacy_result(legacy_root, record["job_id"])
         cleanup_expired_recovery_downloads(
             download_root,
@@ -180,16 +222,22 @@ def web_studio():
             max_bytes=MAX_RECOVERY_RESULT_BYTES,
         )
         image = Image.open(io.BytesIO(recovered["result_png"])).convert("RGB")
-        return image, str(staged.path), status_text(record)
+        recovery_seconds = round(time.perf_counter() - recovery_started, 3)
+        return image, str(staged.path), recovery_seconds
 
     def refresh_job(job_id):
         try:
             safe_id = validate_job_id(job_id)
             _, service = current_service()
             record = service.refresh(safe_id)
+            image, download, recovery_seconds = _recover(record)
+            performance, alternatives = performance_outputs(
+                record,
+                source="refresh",
+                recovery_duration_seconds=recovery_seconds,
+            )
             commit_record()
-            image, download, message = _recover(record)
-            return image, download, message
+            return image, download, status_text(record), performance, alternatives
         except (RequestValidationError, RecoveryRecordError) as error:
             raise gr.Error(str(error)) from error
         except Exception as error:
@@ -201,8 +249,9 @@ def web_studio():
             safe_id = validate_job_id(job_id)
             _, service = current_service()
             record = service.cancel(safe_id)
+            performance, alternatives = performance_outputs(record, source="cancel")
             commit_record()
-            return status_text(record)
+            return status_text(record), performance, alternatives
         except RequestValidationError as error:
             raise gr.Error(str(error)) from error
         except Exception as error:
@@ -216,11 +265,16 @@ def web_studio():
             safe_id = validate_job_id(job_id)
             _, service = current_service()
             record = service.refresh(safe_id)
-            commit_record()
-            image, download, message = _recover(record)
+            image, download, recovery_seconds = _recover(record)
             if image is None:
                 raise gr.Error("This job does not have a verified saved result yet.")
-            return image, download, message
+            performance, alternatives = performance_outputs(
+                record,
+                source="recover",
+                recovery_duration_seconds=recovery_seconds,
+            )
+            commit_record()
+            return image, download, status_text(record), performance, alternatives
         except gr.Error:
             raise
         except (RequestValidationError, RecoveryRecordError) as error:
@@ -286,32 +340,38 @@ def web_studio():
             cancel = gr.Button("Cancel This Job", variant="stop")
         status = gr.Textbox(label="Verified Job Status", interactive=False, lines=3)
         download = gr.File(label="Download Generated PNG", interactive=False)
+        performance = gr.Markdown(
+            "### Verified performance\nNo job has been inspected in this session."
+        )
+        alternatives = gr.Markdown(
+            "### Execution options\nNo timing-based recommendation is available yet."
+        )
 
         submit.click(
             fn=submit_job,
             inputs=[person, garment, category, photo_type, steps, seed],
-            outputs=[job_id, status, result, download],
+            outputs=[job_id, status, result, download, performance, alternatives],
             queue=False,
             concurrency_limit=1,
         )
         refresh.click(
             fn=refresh_job,
             inputs=[job_id],
-            outputs=[result, download, status],
+            outputs=[result, download, status, performance, alternatives],
             queue=False,
             concurrency_limit=1,
         )
         recover.click(
             fn=recover_job,
             inputs=[job_id],
-            outputs=[result, download, status],
+            outputs=[result, download, status, performance, alternatives],
             queue=False,
             concurrency_limit=1,
         )
         cancel.click(
             fn=cancel_job,
             inputs=[job_id],
-            outputs=[status],
+            outputs=[status, performance, alternatives],
             queue=False,
             concurrency_limit=1,
         )

@@ -314,6 +314,77 @@ Running appears only after the backend checkpoint, recovery downloads the same
 PNG SHA256, and cancellation is not used unless separately approved. Restore
 the backend autoscaler to its recorded cost-control settings after validation.
 
+## Generation performance monitoring local preparation
+
+The active asynchronous deployment was verified read-only on 1 November 2026:
+Studio `fashn-testing-studio` is v6 and backend `fashn-vton-backend` is v2. The
+completed job `d9d8da43f87e4ff1a841ac4a8cbe6668` provides these persisted
+measurements:
+
+- Studio submission to backend start checkpoint: 1,004.764 seconds.
+- Backend start checkpoint to completion: 34.804 seconds.
+- Studio submission to completion: 1,039.567 seconds.
+- Official pipeline construction and inference timer: 21.72 seconds.
+
+Modal's call history independently reports enqueue and start timestamps plus a
+35.758-second function execution duration. Its `startup_time_seconds` field is
+null, so the job does not support a separate container-startup measurement.
+The existing record also has no recovery timestamp. Neither value is inferred.
+
+`performance.py` calculates verified timing fields and delay warnings without a
+Modal import. The default warning thresholds are 2, 5, and 15 minutes. A future
+Studio deployment can override all three with the comma-separated
+`FASHN_DELAY_WARNING_MINUTES` environment value. Pending jobs use submission to
+the observation time only for a clearly labelled current-wait warning. Running
+and completed jobs use persisted scheduling and execution evidence.
+
+Performance events use the separate
+`/mnt/fashn/studio_performance_v1/events/<job-id>/` namespace. Each file is
+created once with exclusive file creation. Repeated refreshes of the same state
+and warning level therefore do not add duplicates or overwrite evidence. The
+existing `studio_jobs_v2_async` and `studio_tests` records remain unchanged.
+The Studio measures a future recovery operation with a local monotonic timer;
+the current completed job continues to show recovery timing as unavailable.
+
+The Studio adds two read-only panels. Verified performance shows scheduling,
+execution, total, pipeline, startup, and recovery durations. Execution options
+only recommends when to review a separately approved L4 warm-container test or
+24 GB baseline. It never switches GPUs, submits, retries, cancels, or clears a
+queue.
+
+Run the local checks before any future deployment:
+
+```powershell
+.\.venv-modal\Scripts\python.exe -m compileall -q fashn_modal tests
+.\.venv-modal\Scripts\python.exe -m unittest discover -s tests -p "test_fashn_*.py" -v
+git diff --check
+```
+
+A later approved rollout changes only the CPU Studio definition. Record the
+then-current version, confirm no Pending or Running GPU inputs, and deploy
+`fashn_modal.studio_v2_async_patch` once with the rolling strategy. Do not
+deploy the backend for this monitoring change.
+
+```powershell
+$env:PYTHONUTF8 = "1"
+$modal = ".\.venv-modal\Scripts\python.exe"
+
+& $modal -m modal app history fashn-testing-studio --json
+& $modal -m modal app history fashn-vton-backend --json
+& $modal -m modal function calls fashn-vton-backend/generate_tryon --tail 20 --show-function-call-id --json
+& $modal -m modal container list --json
+& $modal -m modal deploy -m fashn_modal.studio_v2_async_patch --strategy rolling
+& $modal -m modal app info fashn-testing-studio
+```
+
+If CPU-only validation fails, roll back only the Studio to the exact version
+recorded before deployment. The currently verified rollback version is v6, but
+that value must be rechecked immediately before a future rollout.
+
+```powershell
+& $modal -m modal app rollback fashn-testing-studio v6 --strategy rolling
+```
+
 ## Isolated Windows Modal CLI
 
 Python 3.12 is required. The environment contains the Modal client and its CLI
