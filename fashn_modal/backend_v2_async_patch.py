@@ -46,6 +46,16 @@ gpu_image = (
         "git clone https://github.com/fashn-AI/fashn-vton-1.5.git /opt/fashn-vton",
         f"git -C /opt/fashn-vton checkout --detach {SOURCE_REVISION}",
         "python -m pip install --no-deps /opt/fashn-vton",
+        "python -m pip check",
+        "python -c \"import cv2, fashn_human_parser, fashn_vton, "
+        "huggingface_hub, numpy, onnx, onnxruntime, PIL, torch, torchvision, "
+        "transformers; print('CPU-only package imports: PASS')\"",
+        "python -c \"from importlib.metadata import version; "
+        "names=('torch','torchvision','transformers','huggingface-hub','numpy',"
+        "'opencv-python','onnx','onnxruntime-gpu','fashn-human-parser','fashn-vton'); "
+        "print('Resolved package versions:'); "
+        "[print(f'{name}=={version(name)}') for name in names]\"",
+        "python -m pip freeze --all",
     )
     .add_local_python_source("fashn_modal")
 )

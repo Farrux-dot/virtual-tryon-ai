@@ -303,6 +303,13 @@ class DeploymentSourceTests(unittest.TestCase):
         self.assertNotIn(".remote(", source)
         self.assertNotIn(".deploy(", source)
 
+    def test_backend_image_runs_cpu_only_dependency_validation(self):
+        source = Path("fashn_modal/backend_v2_async_patch.py").read_text(encoding="utf-8")
+        self.assertIn('"python -m pip check"', source)
+        self.assertIn("CPU-only package imports: PASS", source)
+        self.assertIn("Resolved package versions:", source)
+        self.assertIn('"python -m pip freeze --all"', source)
+
     def test_modal_definitions_import_with_mocked_cpu_only_client(self):
         class FakeImage:
             def apt_install(self, *args, **kwargs):
