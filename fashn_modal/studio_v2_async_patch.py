@@ -22,6 +22,7 @@ from fashn_modal.studio_v2_session import (
     SESSION_POLICY,
 )
 from fashn_modal.performance import PERFORMANCE_HISTORY_NAMESPACE
+from fashn_modal.gpu_session import GPU_SESSION_NAMESPACE
 
 
 STUDIO_APP_NAME = "fashn-testing-studio"
@@ -41,6 +42,41 @@ studio_app = modal.App(STUDIO_APP_NAME)
 app = studio_app
 volume = modal.Volume.from_name(VOLUME_NAME)
 studio_auth = modal.Secret.from_name(AUTH_SECRET_NAME)
+
+
+@studio_app.function(
+    image=studio_image,
+    cpu=0.125,
+    memory=256,
+    volumes={str(VOLUME_MOUNT): volume},
+    timeout=420,
+    max_containers=1,
+    min_containers=0,
+    scaledown_window=60,
+)
+def gpu_session_operation(operation: str, operation_id: str):
+    """Run one durable CPU-only Start or Stop state-machine operation."""
+
+    from pathlib import Path
+
+    from fashn_modal.gpu_session import (
+        GpuSessionManager,
+        GpuSessionStore,
+    )
+    from fashn_modal.gpu_session_modal import ModalGpuControlGateway
+
+    volume.reload()
+    store = GpuSessionStore(
+        Path(VOLUME_MOUNT) / GPU_SESSION_NAMESPACE,
+        after_write=volume.commit,
+    )
+    backend = modal.Function.from_name(BACKEND_APP_NAME, BACKEND_FUNCTION_NAME)
+    manager = GpuSessionManager(
+        store,
+        ModalGpuControlGateway(backend),
+        Path(VOLUME_MOUNT) / ASYNC_JOB_NAMESPACE,
+    )
+    return manager.run(operation, operation_id)
 
 
 @studio_app.function(
@@ -95,6 +131,12 @@ def web_studio():
         RecoveryRecordError,
         load_legacy_result,
     )
+    from fashn_modal.gpu_session import (
+        GpuSessionStore,
+        observe_session,
+        session_status_text,
+    )
+    from fashn_modal.gpu_session_modal import ModalGpuControlGateway
     from fashn_modal.studio_v2_session import credentials_match
 
     username = os.environ.get("FASHN_TEST_USER", "")
@@ -106,6 +148,7 @@ def web_studio():
     job_root = Path(VOLUME_MOUNT) / ASYNC_JOB_NAMESPACE
     legacy_root = Path(VOLUME_MOUNT) / LEGACY_RESULT_NAMESPACE
     performance_root = Path(VOLUME_MOUNT) / PERFORMANCE_HISTORY_NAMESPACE
+    gpu_session_root = Path(VOLUME_MOUNT) / GPU_SESSION_NAMESPACE
     download_root = Path(DOWNLOAD_ROOT)
     delay_thresholds = parse_delay_thresholds(
         os.environ.get("FASHN_DELAY_WARNING_MINUTES", "2,5,15")
@@ -149,6 +192,58 @@ def web_studio():
         volume.reload()
         store = JobStore(job_root)
         return store, AsyncJobService(store, ModalGateway(), legacy_root)
+
+    def current_gpu_store() -> GpuSessionStore:
+        volume.reload()
+        return GpuSessionStore(gpu_session_root, after_write=volume.commit)
+
+    def gpu_status():
+        try:
+            store = current_gpu_store()
+            gateway = ModalGpuControlGateway(backend)
+            return session_status_text(observe_session(store, gateway))
+        except Exception as error:
+            print("GPU status check failed:", type(error).__name__)
+            return (
+                "### GPU session\n- Status: Unknown\n\n"
+                "Live status could not be verified. No autoscaler setting was changed."
+            )
+
+    def request_gpu_operation(operation: str):
+        try:
+            store = current_gpu_store()
+            accepted, state = store.request(operation)
+            if not accepted:
+                return session_status_text(state)
+            try:
+                gpu_session_operation.spawn(operation, state["operation_id"])
+            except Exception as error:
+                failed = dict(state)
+                failed.update(
+                    {
+                        "status": "Error",
+                        "operation": None,
+                        "deadline_at_utc": None,
+                        "message": (
+                            "The CPU session worker could not be started. No inference "
+                            "was submitted. " + type(error).__name__
+                        ),
+                        "billing_risk": bool(state.get("live_containers")),
+                    }
+                )
+                state = store.write(failed, event="worker-spawn-failed")
+            return session_status_text(state)
+        except Exception as error:
+            print("GPU session request failed:", type(error).__name__)
+            raise gr.Error(
+                "The GPU session request failed safely. No generation was submitted."
+            ) from error
+
+    def start_gpu():
+        return request_gpu_operation("start")
+
+    def stop_gpu():
+        return request_gpu_operation("stop")
 
     def commit_record() -> None:
         volume.commit()
@@ -291,6 +386,22 @@ def web_studio():
         )
         gr.Markdown(f"**Session notice:** {REAUTHENTICATION_MESSAGE}")
 
+        with gr.Group():
+            gr.Markdown(
+                "## GPU session manager\n"
+                "Start GPU requests one existing L4 warm container without submitting "
+                "inference. After readiness, Modal receives a five-minute idle window. "
+                "Stop GPU is blocked while a generation is Pending or Running."
+            )
+            with gr.Row():
+                start_gpu_button = gr.Button("Start GPU", variant="primary")
+                refresh_gpu_button = gr.Button("Refresh GPU Status")
+                stop_gpu_button = gr.Button("Stop GPU", variant="stop")
+            gpu_session_status = gr.Markdown(
+                "### GPU session\n- Status: Unknown\n\n"
+                "Click Refresh GPU Status for a verified server-side observation."
+            )
+
         with gr.Row():
             person = gr.File(
                 label="Person Image (JPEG, PNG, or WebP)",
@@ -372,6 +483,27 @@ def web_studio():
             fn=cancel_job,
             inputs=[job_id],
             outputs=[status, performance, alternatives],
+            queue=False,
+            concurrency_limit=1,
+        )
+        start_gpu_button.click(
+            fn=start_gpu,
+            inputs=[],
+            outputs=[gpu_session_status],
+            queue=False,
+            concurrency_limit=1,
+        )
+        refresh_gpu_button.click(
+            fn=gpu_status,
+            inputs=[],
+            outputs=[gpu_session_status],
+            queue=False,
+            concurrency_limit=1,
+        )
+        stop_gpu_button.click(
+            fn=stop_gpu,
+            inputs=[],
+            outputs=[gpu_session_status],
             queue=False,
             concurrency_limit=1,
         )

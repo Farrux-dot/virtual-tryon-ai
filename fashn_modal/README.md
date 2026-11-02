@@ -378,12 +378,105 @@ $modal = ".\.venv-modal\Scripts\python.exe"
 ```
 
 If CPU-only validation fails, roll back only the Studio to the exact version
-recorded before deployment. The currently verified rollback version is v6, but
-that value must be rechecked immediately before a future rollout.
+recorded before deployment. The monitoring rollout subsequently advanced the
+Studio to v7, so every future rollout must recheck the live version rather than
+reuse the historical v6 value below.
 
 ```powershell
-& $modal -m modal app rollback fashn-testing-studio v6 --strategy rolling
+& $modal -m modal app rollback fashn-testing-studio <RECORDED_STUDIO_VERSION> --strategy rolling
 ```
+
+## GPU session manager local preparation
+
+The local Studio patch contains an authenticated GPU session panel with Start
+GPU, Refresh GPU Status, and Stop GPU controls. This preparation has not been
+deployed. The last verified cloud baseline is Studio v7 and backend v2.
+
+The controls use only Modal's documented `Function.info()`,
+`Function.autoscaler.settings()`, `Function.autoscaler.update()`, and
+`Function.get_current_stats()` methods. Modal credentials remain in the Studio
+CPU container. The browser receives only normalized state and cost estimates.
+The session code never calls `generate_tryon`, cancels a Function Call, clears a
+queue, or stops a container directly.
+
+Start GPU first checks that the deployed backend requests exactly one NVIDIA
+L4 and that neither Modal's backlog/running counts nor persisted asynchronous
+records show Pending or Running work. It records the exact current autoscaler
+settings, requests `min_containers=1` and `max_containers=1`, and waits in a
+detached CPU-only Modal Function for at most 300 seconds. Ready is recorded only
+after `get_current_stats()` reports one live runner. The worker then releases
+the floor to zero and sets `scaledown_window=300`. It does not submit inference.
+If readiness fails, it makes one restoration attempt and records whether any
+billing risk remains.
+
+Modal's own autoscaler supplies browser-independent idle shutdown. Once the
+floor is zero, webpage refreshes do not touch the backend and therefore do not
+reset GPU idleness. Actual Pending or Running inputs keep the backend active;
+after work finishes, Modal may retain the idle L4 for up to five minutes. Modal
+documents that substantially overprovisioned containers can stop sooner. A
+later status refresh reconciles persistent state with live runner counts.
+
+Stop GPU blocks before any update when either the Modal backlog/running counts
+or a persisted Job ID is active. Otherwise it restores the exact settings saved
+by Start and observes live runners for up to 300 seconds. Off is displayed only
+after the live-runner count reaches zero. Missing baseline settings, stale
+status, failed restoration, and failed shutdown all produce Unknown or Error
+with a billing warning instead of guessing.
+
+State survives Studio restarts in the separate
+`/mnt/fashn/studio_gpu_sessions_v1/` namespace. It contains operation IDs,
+settings, timestamps, normalized counters, and audit events. It contains no
+credentials, photographs, or model data. Duplicate Start or Stop clicks reuse
+or reject the active operation rather than changing the autoscaler twice.
+
+The displayed cost is an estimate, not a Modal invoice. At public list rates
+checked on 1 November 2026, one L4, two physical CPU cores, and 8 GiB RAM total
+about USD 0.9575 per warm hour, or about USD 0.0798 for five minutes. Startup
+time before Ready and platform rounding are not independently measured. The
+detached 0.125-core, 256 MiB control worker costs well under one cent for a
+five-minute timeout at the same list rates.
+
+Run local validation only until deployment receives separate approval:
+
+```powershell
+.\.venv-modal\Scripts\python.exe -m compileall -q fashn_modal tests
+.\.venv-modal\Scripts\python.exe -m unittest discover -s tests -p "test_fashn_*.py" -v
+git diff --check
+```
+
+For a future controlled rollout, first verify workspace, versions, calls,
+containers, and autoscaler settings without changing them. Record Studio v7 as
+the expected rollback point only after verifying it again. Deploy the Studio
+module once; do not deploy the backend.
+
+```powershell
+$env:PYTHONUTF8 = "1"
+$modal = ".\.venv-modal\Scripts\python.exe"
+
+& $modal -m modal token info
+& $modal -m modal app history fashn-testing-studio --json
+& $modal -m modal app history fashn-vton-backend --json
+& $modal -m modal function calls fashn-vton-backend/generate_tryon --tail 20 --show-function-call-id --json
+& $modal -m modal function autoscaler settings fashn-vton-backend/generate_tryon
+& $modal -m modal container list --json
+& $modal -m modal deploy -m fashn_modal.studio_v2_async_patch --strategy rolling
+```
+
+The first cloud test must not upload images or click Submit. Sign in, click
+Refresh GPU Status, then Start GPU once. Verify Starting, Ready, one live L4,
+minimum zero after readiness, and automatic shutdown within the documented idle
+window. Click Stop GPU if the container remains live, then verify Off, restored
+autoscaler settings, no generation calls, and no saved-result changes.
+
+If any control, login, startup, or restoration check fails, roll back only the
+Studio to the version recorded immediately before deployment:
+
+```powershell
+& $modal -m modal app rollback fashn-testing-studio <RECORDED_STUDIO_VERSION> --strategy rolling
+```
+
+After rollback, verify the Studio version, backend v2, empty active call list,
+no live L4 container, original autoscaler settings, and unchanged Volume data.
 
 ## Isolated Windows Modal CLI
 
