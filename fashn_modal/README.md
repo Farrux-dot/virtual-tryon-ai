@@ -436,6 +436,14 @@ time before Ready and platform rounding are not independently measured. The
 detached 0.125-core, 256 MiB control worker costs well under one cent for a
 five-minute timeout at the same list rates.
 
+Each Start creates a new session identifier and clears prior readiness,
+shutdown, failure, and cost state. The panel separately shows startup wait,
+verified readiness, observed running duration, and an estimate derived only
+from that session's valid Ready-to-observation interval. A failed, timed-out,
+incomplete, invalid, or legacy session record shows its cost as unavailable;
+it cannot inherit a previous session's timing or estimate. Immutable event
+records retain prior sessions for diagnostics.
+
 Run local validation only until deployment receives separate approval:
 
 ```powershell

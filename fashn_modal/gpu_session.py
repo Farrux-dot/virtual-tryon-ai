@@ -157,11 +157,18 @@ def _default_state() -> dict[str, Any]:
         "status": "Off",
         "operation": None,
         "operation_id": None,
+        # `requested_at_utc` is the most recent control-operation request.  The
+        # session-specific fields below are deliberately separate so a Stop
+        # request cannot overwrite the time a GPU warm-up began.
         "requested_at_utc": None,
+        "session_id": None,
+        "startup_requested_at_utc": None,
+        "startup_failed_at_utc": None,
+        "stop_requested_at_utc": None,
         "updated_at_utc": now,
         "deadline_at_utc": None,
         "ready_at_utc": None,
-        "off_observed_at_utc": now,
+        "off_observed_at_utc": None,
         "original_autoscaler": None,
         "last_applied_autoscaler": None,
         "settings_restored": True,
@@ -264,12 +271,13 @@ class GpuSessionStore:
             if operation == "start"
             else STOP_VERIFICATION_TIMEOUT_SECONDS
         )
+        operation_id = uuid4().hex
         requested = dict(state)
         requested.update(
             {
                 "status": "Starting" if operation == "start" else "Stopping",
                 "operation": operation,
-                "operation_id": uuid4().hex,
+                "operation_id": operation_id,
                 "requested_at_utc": now.isoformat(),
                 "deadline_at_utc": datetime.fromtimestamp(
                     now.timestamp() + timeout, tz=timezone.utc
@@ -282,6 +290,23 @@ class GpuSessionStore:
                 "billing_risk": state.get("live_containers", 0) > 0,
             }
         )
+        if operation == "start":
+            # A fresh start must never inherit readiness, shutdown, or failure
+            # information from a completed or timed-out session.  Historical
+            # records remain immutable in the event log written by `write`.
+            requested.update(
+                {
+                    "session_id": operation_id,
+                    "startup_requested_at_utc": now.isoformat(),
+                    "startup_failed_at_utc": None,
+                    "stop_requested_at_utc": None,
+                    "ready_at_utc": None,
+                    "off_observed_at_utc": None,
+                }
+            )
+        else:
+            # Preserve the current session's start and readiness timestamps.
+            requested["stop_requested_at_utc"] = now.isoformat()
         return True, self.write(requested, event=f"{operation}-requested")
 
 
@@ -385,6 +410,10 @@ class GpuSessionManager:
                 "message": message,
             }
         )
+        if state.get("operation") == "start" and not state.get("ready_at_utc"):
+            # A failed warm-up has a measurable wait, but never a verified
+            # running interval or a cost estimate.
+            failed["startup_failed_at_utc"] = utc_now()
         if stats is not None:
             failed.update(_stats_changes(stats))
         failed["billing_risk"] = (
@@ -528,6 +557,7 @@ class GpuSessionManager:
                             "operation": None,
                             "deadline_at_utc": None,
                             "ready_at_utc": utc_now(),
+                            "startup_failed_at_utc": None,
                             "off_observed_at_utc": None,
                             "last_applied_autoscaler": _settings_dict(released),
                             "settings_restored": False,
@@ -770,18 +800,75 @@ def observe_session(
     return store.write(observed, event="status-observed")
 
 
-def estimated_usage(state: Mapping[str, Any], *, observed_at_utc: str | None = None) -> dict[str, Any]:
-    """Estimate a bounded warm interval without claiming it is a billing record."""
+def _elapsed_seconds(start: datetime | None, end: datetime | None) -> float | None:
+    if start is None or end is None or end < start:
+        return None
+    return round((end - start).total_seconds(), 3)
 
-    start = _parse_utc(state.get("ready_at_utc"))
+
+def estimated_usage(
+    state: Mapping[str, Any], *, observed_at_utc: str | None = None
+) -> dict[str, Any]:
+    """Summarize one verified session without treating it as a billing record.
+
+    `session_id` and `startup_requested_at_utc` were introduced after the
+    original session manager.  Older state records lack a reliable link between
+    their ready timestamp and the start operation, so their cost is deliberately
+    unavailable instead of estimated from potentially stale data.
+    """
+
     observed = _parse_utc(observed_at_utc or utc_now())
-    end = _parse_utc(state.get("off_observed_at_utc")) if state.get("status") == "Off" else observed
-    seconds: float | None = None
-    if start is not None and end is not None and end >= start:
-        seconds = round((end - start).total_seconds(), 3)
-    cost = None if seconds is None else round(seconds * ESTIMATED_BACKEND_USD_PER_SECOND, 6)
+    session_id = state.get("session_id")
+    request = _parse_utc(state.get("startup_requested_at_utc"))
+    ready = _parse_utc(state.get("ready_at_utc"))
+    failure = _parse_utc(state.get("startup_failed_at_utc"))
+    off = _parse_utc(state.get("off_observed_at_utc"))
+
+    has_session_identity = OPERATION_ID_RE.fullmatch(str(session_id or "")) is not None
+    ready_wait = _elapsed_seconds(request, ready) if has_session_identity else None
+    failed_wait = _elapsed_seconds(request, failure) if has_session_identity else None
+    if ready_wait is not None:
+        startup_wait_seconds = ready_wait
+        startup_wait_outcome = "ready"
+    elif failed_wait is not None:
+        startup_wait_seconds = failed_wait
+        startup_wait_outcome = "failed"
+    elif has_session_identity and state.get("status") == "Starting":
+        startup_wait_seconds = _elapsed_seconds(request, observed)
+        startup_wait_outcome = (
+            "in_progress" if startup_wait_seconds is not None else "unavailable"
+        )
+    else:
+        startup_wait_seconds = None
+        startup_wait_outcome = "unavailable"
+
+    # A running interval is valid only for a session which reached a verified
+    # Ready state after its own Start request.  Error/Unknown states have no
+    # cost estimate, even if an obsolete timestamp is present.
+    running_end: datetime | None = None
+    if ready_wait is not None and state.get("status") in {"Ready", "Stopping"}:
+        running_end = observed
+    elif ready_wait is not None and state.get("status") == "Off":
+        running_end = off
+    running_seconds = _elapsed_seconds(ready, running_end)
+    cost = (
+        None
+        if running_seconds is None
+        else round(running_seconds * ESTIMATED_BACKEND_USD_PER_SECOND, 6)
+    )
     return {
-        "ready_to_observation_seconds": seconds,
+        "session_id": session_id if has_session_identity else None,
+        "startup_requested_at_utc": state.get("startup_requested_at_utc"),
+        "ready_at_utc": state.get("ready_at_utc"),
+        "startup_failed_at_utc": state.get("startup_failed_at_utc"),
+        "off_observed_at_utc": state.get("off_observed_at_utc"),
+        "startup_wait_seconds": startup_wait_seconds,
+        "startup_wait_outcome": startup_wait_outcome,
+        "startup_ready_seconds": ready_wait,
+        "startup_failure_seconds": failed_wait,
+        "observed_running_seconds": running_seconds,
+        # Kept for existing consumers; it now has the stricter meaning above.
+        "ready_to_observation_seconds": running_seconds,
         "estimated_usd": cost,
         "rate_usd_per_hour": round(ESTIMATED_BACKEND_USD_PER_SECOND * 3600, 6),
         "pricing_checked_date": PRICING_CHECKED_DATE,
@@ -791,9 +878,17 @@ def estimated_usage(state: Mapping[str, Any], *, observed_at_utc: str | None = N
 
 def session_status_text(state: Mapping[str, Any]) -> str:
     usage = estimated_usage(state)
-    seconds = usage["ready_to_observation_seconds"]
+    startup_seconds = usage["startup_wait_seconds"]
+    running_seconds = usage["observed_running_seconds"]
     cost = usage["estimated_usd"]
-    duration_text = "unavailable" if seconds is None else f"{seconds:.1f} seconds"
+    startup_text = (
+        "unavailable"
+        if startup_seconds is None
+        else f"{startup_seconds:.1f} seconds ({usage['startup_wait_outcome']})"
+    )
+    duration_text = (
+        "unavailable" if running_seconds is None else f"{running_seconds:.1f} seconds"
+    )
     cost_text = "unavailable" if cost is None else f"USD {cost:.4f}"
     risk = "YES" if state.get("billing_risk") else "NO"
     return "\n".join(
@@ -804,8 +899,9 @@ def session_status_text(state: Mapping[str, Any]) -> str:
             f"- Pending inputs: {int(state.get('pending_inputs', 0) or 0)}",
             f"- Running inputs: {int(state.get('running_inputs', 0) or 0)}",
             f"- Billing risk visible now: {risk}",
-            f"- Ready-to-observation estimate: {duration_text}",
-            f"- Estimated compute at current list rates: {cost_text}",
+            f"- Startup wait: {startup_text}",
+            f"- Observed running duration: {duration_text}",
+            f"- Estimated compute from this session only: {cost_text}",
             "",
             str(state.get("message", "No verified status message is available.")),
             "",

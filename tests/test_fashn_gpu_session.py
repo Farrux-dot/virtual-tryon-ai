@@ -104,6 +104,10 @@ class GpuSessionManagerTests(unittest.TestCase):
                 "status": "Ready",
                 "operation": None,
                 "operation_id": None,
+                "session_id": "b" * 32,
+                "startup_requested_at_utc": "2026-11-01T09:58:00+00:00",
+                "startup_failed_at_utc": None,
+                "stop_requested_at_utc": None,
                 "original_autoscaler": {
                     "min_containers": 0,
                     "max_containers": 1,
@@ -298,10 +302,123 @@ class GpuSessionManagerTests(unittest.TestCase):
         state["status"] = "Off"
         state["off_observed_at_utc"] = "2026-11-01T10:05:00+00:00"
         usage = estimated_usage(state, observed_at_utc="2026-11-01T10:10:00+00:00")
+        self.assertEqual(120.0, usage["startup_ready_seconds"])
+        self.assertEqual(300.0, usage["observed_running_seconds"])
         self.assertEqual(300.0, usage["ready_to_observation_seconds"])
         self.assertAlmostEqual(300 * ESTIMATED_BACKEND_USD_PER_SECOND, usage["estimated_usd"])
         self.assertFalse(usage["is_billing_record"])
-        self.assertIn("not a Modal invoice", session_status_text(state))
+        status_text = session_status_text(state)
+        self.assertIn("- Startup wait:", status_text)
+        self.assertIn("- Observed running duration:", status_text)
+        self.assertIn("- Estimated compute from this session only:", status_text)
+        self.assertIn("not a Modal invoice", status_text)
+
+    def test_new_start_clears_the_prior_session_timestamps_and_cost(self):
+        previous = self.ready_state()
+        previous.update(
+            {
+                "status": "Off",
+                "off_observed_at_utc": "2026-11-01T10:05:00+00:00",
+                "settings_restored": True,
+                "live_containers": 0,
+                "billing_risk": False,
+            }
+        )
+        self.store.write(previous, event="test-prior-session-off")
+
+        requested = self.request("start")
+
+        self.assertNotEqual("b" * 32, requested["session_id"])
+        self.assertEqual(requested["operation_id"], requested["session_id"])
+        self.assertIsNotNone(requested["startup_requested_at_utc"])
+        self.assertIsNone(requested["ready_at_utc"])
+        self.assertIsNone(requested["startup_failed_at_utc"])
+        self.assertIsNone(requested["off_observed_at_utc"])
+        usage = estimated_usage(requested, observed_at_utc=requested["startup_requested_at_utc"])
+        self.assertEqual("in_progress", usage["startup_wait_outcome"])
+        self.assertEqual(0.0, usage["startup_wait_seconds"])
+        self.assertIsNone(usage["observed_running_seconds"])
+        self.assertIsNone(usage["estimated_usd"])
+
+    def test_successful_session_followed_by_timeout_has_no_stale_ready_or_cost(self):
+        previous = self.ready_state()
+        previous.update(
+            {
+                "status": "Off",
+                "off_observed_at_utc": "2026-11-01T10:05:00+00:00",
+                "settings_restored": True,
+                "live_containers": 0,
+                "billing_risk": False,
+            }
+        )
+        self.store.write(previous, event="test-successful-session-off")
+        requested = self.request("start")
+
+        result = self.manager(FakeGateway(stats=[ZERO])).run("start", requested["operation_id"])
+
+        self.assertEqual("Error", result["status"])
+        self.assertIsNone(result["ready_at_utc"])
+        self.assertIsNotNone(result["startup_failed_at_utc"])
+        usage = estimated_usage(result)
+        self.assertEqual("failed", usage["startup_wait_outcome"])
+        self.assertIsNone(usage["observed_running_seconds"])
+        self.assertIsNone(usage["estimated_usd"])
+
+    def test_two_consecutive_failed_starts_do_not_share_timing_or_cost(self):
+        first = self.request("start")
+        first_result = self.manager(FakeGateway(stats=[ZERO])).run("start", first["operation_id"])
+        second = self.request("start")
+        second_result = self.manager(FakeGateway(stats=[ZERO])).run("start", second["operation_id"])
+
+        self.assertEqual("Error", first_result["status"])
+        self.assertEqual("Error", second_result["status"])
+        self.assertNotEqual(first_result["session_id"], second_result["session_id"])
+        self.assertIsNone(second_result["ready_at_utc"])
+        self.assertNotEqual(
+            first_result["startup_failed_at_utc"], second_result["startup_failed_at_utc"]
+        )
+        self.assertIsNone(estimated_usage(second_result)["estimated_usd"])
+
+    def test_invalid_or_incomplete_timestamps_never_create_a_cost_estimate(self):
+        invalid = {
+            "status": "Off",
+            "session_id": "c" * 32,
+            "startup_requested_at_utc": "2026-11-01T10:00:00+00:00",
+            "ready_at_utc": "2026-11-01T09:59:59+00:00",
+            "off_observed_at_utc": "2026-11-01T10:05:00+00:00",
+        }
+        incomplete = {
+            "status": "Starting",
+            "session_id": "d" * 32,
+            "startup_requested_at_utc": "not-a-timestamp",
+            "ready_at_utc": None,
+            "off_observed_at_utc": None,
+        }
+
+        invalid_usage = estimated_usage(invalid)
+        incomplete_usage = estimated_usage(incomplete, observed_at_utc="not-a-timestamp")
+
+        self.assertIsNone(invalid_usage["startup_ready_seconds"])
+        self.assertIsNone(invalid_usage["observed_running_seconds"])
+        self.assertIsNone(invalid_usage["estimated_usd"])
+        self.assertEqual("unavailable", incomplete_usage["startup_wait_outcome"])
+        self.assertIsNone(incomplete_usage["estimated_usd"])
+
+    def test_error_state_rejects_even_valid_looking_previous_ready_timestamps(self):
+        state = self.ready_state()
+        state.update(
+            {
+                "status": "Error",
+                "startup_failed_at_utc": "2026-11-01T10:01:00+00:00",
+                "off_observed_at_utc": "2026-11-01T10:05:00+00:00",
+            }
+        )
+
+        usage = estimated_usage(state, observed_at_utc="2026-11-01T10:10:00+00:00")
+
+        self.assertEqual(120.0, usage["startup_ready_seconds"])
+        self.assertIsNone(usage["observed_running_seconds"])
+        self.assertIsNone(usage["estimated_usd"])
 
     def test_state_contains_no_credentials_or_private_payloads(self):
         requested = self.request("start")
